@@ -1,0 +1,9 @@
+node_modules/
+.expo/
+dist/
+backend/.venv/
+backend/__pycache__/
+backend/.pytest_cache/
+backend/*.db
+backend/test_voiceledger*.db
+.env

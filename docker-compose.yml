@@ -1,0 +1,27 @@
+services:
+  api:
+    build: ./backend
+    environment:
+      DATABASE_URL: sqlite:////data/voiceledger.db
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_INTENT_MODEL: ${GROQ_INTENT_MODEL:-llama-3.3-70b-versatile}
+      GROQ_TRANSCRIPTION_MODEL: ${GROQ_TRANSCRIPTION_MODEL:-whisper-large-v3-turbo}
+    volumes:
+      - voiceledger-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  web:
+    build:
+      context: .
+      args:
+        EXPO_PUBLIC_API_URL: /api
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+volumes:
+  voiceledger-data:

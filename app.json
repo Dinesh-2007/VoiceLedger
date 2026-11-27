@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "VoiceLedger",
+    "slug": "voiceledger",
+    "scheme": "voiceledger",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      "expo-router",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow VoiceLedger to record a shop command.",
+          "enableBackgroundRecording": false
+        }
+      ],
+      "expo-asset"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.voiceledger.app"
+    }
+  }
+}
