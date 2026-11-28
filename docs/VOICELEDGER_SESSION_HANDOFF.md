@@ -13,12 +13,12 @@ VoiceLedger is a working single-shop hackathon prototype, not complete specifica
 
 ## Verified
 
-- 57 backend tests passed, including the exact five-command scenario: ₹848 sales, ₹579 COGS, ₹269 gross profit, ₹500 expenses, −₹231 estimated operating profit, ₹48 customer due and ₹1,000 supplier payable.
+- 59 backend tests passed, including the exact five-command scenario: ₹848 sales, ₹579 COGS, ₹269 gross profit, ₹500 expenses, −₹231 estimated operating profit, ₹48 customer due and ₹1,000 supplier payable.
 - Three Chromium integration tests passed against both the no-key and the keyed Docker build. This workstation uses 3300 for VoiceLedger because Dokploy already occupies the documented default port 3000. Confirmed transactions survived API container replacement.
 - TypeScript, Expo dependency compatibility, Web export, and Android bundle export passed.
 - The native app runs on the `Pixel_10_Pro` Android emulator in Expo Go 54.0.8. Onboarding, all five tabs, Alerts, Settings, the manual sale sheet and the history/account/detail routes work, and microphone permission denial recovers cleanly.
 - **The live voice path works.** Speech played into the emulator microphone was recorded by the app, transcribed by Groq Whisper and understood by Groq intent extraction; the preview showed ₹88 for 2 kg sugar and confirmation posted one `source: "voice"` sale with sugar at 18 kg. Spoken feedback was measured at −37 dB peak against a −91 dB silence baseline. See `docs/TESTING.md` for details.
-- Five voice defects were found and fixed: the permission prompt was hidden behind the voice sheet, Groq's `json_validate_failed` (an exhausted reasoning-token budget) silently downgraded every command to the local parser, the app needed an extra tap after speaking, one error message covered three different faults, and a missing server key blocked recording outright.
+- Six voice defects were found and fixed: the permission prompt was hidden behind the voice sheet, Groq's `json_validate_failed` (an exhausted reasoning-token budget) silently downgraded every command to the local parser, the app needed an extra tap after speaking, one error message covered three different faults, a missing server key blocked recording outright, and an incomplete party list let the model invent supplier names.
 - Real multilingual audio on physical hardware is not yet verified.
 
 ## Resume here

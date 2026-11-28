@@ -29,7 +29,7 @@ from .common import (
     product_dict,
     supplier_balance,
 )
-from .local_parser import parse_local, _canonicalize_names, _detect_language, _known_party, _normalize, _payment_method
+from .local_parser import parse_local, _detect_language, _normalize, _payment_method
 from .transaction_engine import create_draft
 
 ALLOWED_INTENTS = {
@@ -75,13 +75,12 @@ def _ai_extract(db: Session, shop: Shop, text: str, language: str | None) -> dic
         aliases[product.name] = list(
             db.scalars(select(ProductAlias.alias).where(ProductAlias.product_id == product.id))
         )
-    normalized = _canonicalize_names(_normalize(text))
-    customer = _known_party(normalized, [c.name for c in db.scalars(select(Customer).where(Customer.shop_id == shop.id))])
-    supplier = _known_party(normalized, [s.name for s in db.scalars(select(Supplier).where(Supplier.shop_id == shop.id))])
-    customers = [customer] if customer else []
-    suppliers = [supplier] if supplier else []
-    schema = {
-        "intent": "one of " + ", ".join(sorted(ALLOWED_INTENTS)),
+    # Give the model the complete party lists. Sending only the party that was
+    # already spotted in the text made it invent names it could not have known
+    # (for example "Kumar Supplier" for the seeded "Kumar Traders").
+    customers = [c.name for c in db.scalars(select(Customer).where(Customer.shop_id == shop.id))]
+    suppliers = [s.name for s in db.scalars(select(Supplier).where(Supplier.shop_id == shop.id))]
+    schema = {        "intent": "one of " + ", ".join(sorted(ALLOWED_INTENTS)),
         "language": "en | ta | hi | te | mixed",
         "customer_name": "string or null; only a name from the customer list",
         "supplier_name": "string or null; only a name from the supplier list",
@@ -110,6 +109,9 @@ def _ai_extract(db: Session, shop: Shop, text: str, language: str | None) -> dic
         "Prices are integer paise (₹44 = 4400). A quantity without a unit stays as spoken. "
         "If the shopkeeper asks a question, use a CHECK_* or GET_* intent. If a credit sale has no customer, "
         "add customer to missing_fields. Return only JSON matching the schema.\n"
+        "Customer and supplier names must be copied exactly from the lists below. If the spoken name is a short "
+        "or misspelled form of a listed name (for example 'Kumar' for 'Kumar Traders'), use the exact listed "
+        "name. If no listed name fits, use null and add the field to missing_fields. Never create a new name.\n"
         f"Products: {json.dumps({p.name: {'unit': p.unit, 'selling_price_paise': p.selling_price_paise, 'cost_price_paise': p.cost_price_paise, 'aliases': aliases.get(p.name, [])} for p in products}, ensure_ascii=False)}\n"
         f"Customers: {json.dumps(customers, ensure_ascii=False)}\n"
         f"Suppliers: {json.dumps(suppliers, ensure_ascii=False)}\n"
@@ -223,6 +225,15 @@ def _match_party(rows: list, name: str | None) -> tuple[Any | None, list]:
     contains = [row for row in rows if normalized in row.name.lower() or row.name.lower() in normalized]
     if len(contains) == 1:
         return contains[0], []
+    if len(contains) > 1:
+        return None, contains
+    # Shopkeepers shorten names ("Kumar" for "Kumar Traders"). Accept a unique
+    # first-word match so the party still resolves to the saved account.
+    words = [word for word in re.split(r"[^a-z0-9]+", normalized) if len(word) > 1]
+    for word in words:
+        short = [row for row in rows if row.name.lower().split()[0] == word]
+        if len(short) == 1:
+            return short[0], []
     return None, contains
 
 

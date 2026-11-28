@@ -240,6 +240,61 @@ def test_provider_request_is_retried_once_on_rate_limit(client, monkeypatch):
     assert result["provider"] == "groq"
 
 
+def test_ai_prompt_lists_every_party_so_names_are_not_invented(client, monkeypatch):
+    """Only the party already spotted in the text was sent to the model.
+
+    The model then invented names it could not have known, for example
+    "Kumar Supplier" for the seeded "Kumar Traders".
+    """
+    monkeypatch.setenv("GROQ_API_KEY", "fake-key")
+    prompts: list[str] = []
+
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {
+                "choices": [
+                    {"message": {"content": '{"intent": "CREATE_PURCHASE", "language": "en", '
+                                         '"supplier_name": "Kumar Traders", '
+                                         '"items": [{"product_name": "Rice", "quantity": 20, "unit": "kg"}], '
+                                         '"payment_method": "unpaid"}'}}
+                ]
+            }
+
+    def fake_post(url, **kwargs):
+        prompts.append(kwargs["json"]["messages"][0]["content"])
+        return FakeResponse()
+
+    monkeypatch.setattr("app.services.intent_parser.httpx.post", fake_post)
+    result = interpret(client, "Bought 20 kg rice from Kumar")
+    assert len(prompts) == 1
+    assert "Kumar Traders" in prompts[0]
+    assert "Anand Distributors" in prompts[0]
+    assert result["resolved"]["supplier_name"] == "Kumar Traders"
+
+
+def test_short_spoken_name_resolves_to_the_saved_account(client, monkeypatch):
+    """'from Kumar' must resolve to the seeded 'Kumar Traders' supplier."""
+    monkeypatch.setenv("GROQ_API_KEY", "fake-key")
+
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {
+                "choices": [
+                    {"message": {"content": '{"intent": "CREATE_PURCHASE", "language": "en", '
+                                         '"supplier_name": "Kumar", '
+                                         '"items": [{"product_name": "Rice", "quantity": 20, "unit": "kg"}], '
+                                         '"payment_method": "unpaid"}'}}
+                ]
+            }
+
+    monkeypatch.setattr("app.services.intent_parser.httpx.post", lambda *a, **k: FakeResponse())
+    result = interpret(client, "Bought 20 kg rice from Kumar")
+    assert result["status"] == "draft", result
+    assert result["resolved"]["supplier_name"] == "Kumar Traders"
+
+
 def test_transcription_without_key_has_actionable_error(client, monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     response = client.post(
