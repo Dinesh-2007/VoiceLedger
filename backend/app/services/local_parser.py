@@ -1,0 +1,590 @@
+"""Deterministic offline command parser.
+
+This is intentionally conservative: it extracts only what the shopkeeper said
+and never invents prices or quantities. The AI provider is optional and always
+falls back to this parser. It supports English, Tanglish/Hinglish patterns and
+the Tamil, Hindi and Telugu scripts for the commands in the demo library.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import Customer, Product, ProductAlias, Shop, Supplier
+from ..utils.money import rupees_to_paise
+from .common import normalize_unit
+
+NUMBER_WORDS = {
+    # English
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "fifty": 50,
+    "hundred": 100, "half": 0.5,
+    # Tamil / Tanglish
+    "oru": 1, "onnu": 1, "rendu": 2, "irandu": 2, "moonu": 3, "naalu": 4,
+    "anju": 5, "aaru": 6, "ezhu": 7, "ettu": 8, "onbadhu": 9, "pathu": 10,
+    "patthu": 10,
+    # Hindi / Hinglish
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5,
+    "panch": 5, "chhe": 6, "cheh": 6, "saat": 7, "aath": 8, "nau": 9,
+    "das": 10, "bees": 20,
+    # Telugu
+    "okati": 1, "moodu": 3, "naalugu": 4, "aidu": 5, "edu": 7,
+    "enimidi": 8, "tommidi": 9, "padi": 10,
+    # Tamil script
+    "ஒரு": 1, "ஒன்று": 1, "இரண்டு": 2, "மூன்று": 3, "நான்கு": 4,
+    "ஐந்து": 5, "ஆறு": 6, "ஏழு": 7, "எட்டு": 8, "ஒன்பது": 9, "பத்து": 10,
+    # Hindi script
+    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "पाँच": 5, "छह": 6,
+    "सात": 7, "आठ": 8, "नौ": 9, "दस": 10, "बीस": 20,
+    # Telugu script
+    "ఒకటి": 1, "ఒక": 1, "రెండు": 2, "మూడు": 3, "నాలుగు": 4, "ఐదు": 5,
+    "ఆరు": 6, "ఏడు": 7, "ఎనిమిది": 8, "తొమ్మిది": 9, "పది": 10, "ఇరవై": 20,
+}
+
+SCRIPT_NAME_ALIASES = {
+    "ரமேஷ்": "ramesh", "రమేష్": "ramesh", "रमेश": "ramesh",
+    "செல்வி": "selvi", "సెల్వి": "selvi", "सेल्वी": "selvi",
+    "குமார்": "kumar", "కుమార్": "kumar", "कुमार": "kumar",
+    "மீனா": "meena", "మీనా": "meena", "मीना": "meena",
+    "லக்ஷ்மி": "lakshmi", "లక్ష్మి": "lakshmi", "लक्ष्मी": "lakshmi",
+    "குமார் டிரேடர்ஸ்": "kumar traders", "కుమార్ ట్రేడర్స్": "kumar traders", "कुमार ट्रेडर्स": "kumar traders",
+    "ஆனந்த் டிஸ்ட்ரிபியூட்டர்ஸ்": "anand distributors", "ఆనంద్ డిస్ట్రిబ్యూటర్స్": "anand distributors", "आनंद डिस्ट्रीब्यूटर्स": "anand distributors",
+    "ஸ்ரீ முருகன் ஹோல்சேல்": "sri murugan wholesale", "శ్రీ మురుగన్ హోల్సేల్": "sri murugan wholesale", "श्री मुरुगन होलसेल": "sri murugan wholesale",
+    "ரமேஷுக்கு": "ramesh", "రమేష్‌కు": "ramesh", "రమేష్కు": "ramesh", "रमेश को": "ramesh",
+    "செல்விக்கு": "selvi", "సెల్వికి": "selvi", "सेल्वी को": "selvi",
+}
+
+UNIT_WORDS = {
+    "kg", "kgs", "kilo", "kilos", "kilogram", "kilograms", "g", "gm", "gms",
+    "gram", "grams", "l", "lt", "ltr", "litre", "liter", "litres", "liters",
+    "ml", "packet", "packets", "pack", "packs", "pkt", "pkts", "piece",
+    "pieces", "pcs", "pc", "dozen", "dozens", "bag", "bags", "bottle",
+    "bottles", "box", "boxes", "unit", "units", "கிலோ", "கிலோகிராம்", "லிட்டர்", "பாக்கெட்",
+    "किलो", "किलोग्राम", "लीटर", "पैकेट", "కిలో", "కిలోల", "కిలోగ్రాములు", "లీటర్", "ప్యాకెట్", "ప్యాకెట్లు",
+}
+
+EXPENSE_KEYWORDS = {
+    "rent": "Rent",
+    "electricity": "Electricity",
+    "current bill": "Electricity",
+    "power bill": "Electricity",
+    "transport": "Transport",
+    "auto": "Transport",
+    "fuel": "Transport",
+    "diesel": "Transport",
+    "wages": "Wages",
+    "salary": "Wages",
+    "staff": "Wages",
+    "packaging": "Packaging",
+    "covers": "Packaging",
+    "maintenance": "Maintenance",
+    "repair": "Maintenance",
+    "expense": "Miscellaneous",
+    "bill": "Miscellaneous",
+}
+
+LANGUAGE_HINTS = {
+    "english": "en", "tamil": "ta", "தமிழ்": "ta", "hindi": "hi", "हिन्दी": "hi",
+    "telugu": "te", "తెలుగు": "te",
+}
+
+
+def _normalize(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = re.sub(r"[₹]", " rs ", text)
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+    text = re.sub(r"(?<!\d)\.|\.(?!\d)|[,;!?\"()\[\]{}।]", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def _detect_language(text: str) -> str:
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        return "ta"
+    if re.search(r"[\u0900-\u097F]", text):
+        return "hi"
+    if re.search(r"[\u0C00-\u0C7F]", text):
+        return "te"
+    tanglish = any(
+        word in text
+        for word in ("sakkarai", "ennai", "arisi", "paal", "uppu", "podu", "vitt", "kadan", "rendu", "oru", "ku ")
+    )
+    hinglish = any(
+        word in text
+        for word in ("udhaar", "udhar", "cheeni", "chawal", "do kilo", "paanch", "bees", "ko ", "diya", "kharida")
+    )
+    if tanglish or hinglish:
+        return "mixed"
+    return "en"
+
+
+def _find_all_products(db: Session, shop: Shop) -> list[tuple[str, Product]]:
+    products = list(db.scalars(select(Product).where(Product.shop_id == shop.id)))
+    entries: list[tuple[str, Product]] = []
+    for product in products:
+        entries.append((product.name, product))
+        for alias in db.scalars(select(ProductAlias).where(ProductAlias.product_id == product.id)):
+            entries.append((alias.alias, product))
+    entries.sort(key=lambda row: len(row[0]), reverse=True)
+    return entries
+
+
+def _product_mentions(text: str, entries: list[tuple[str, Product]]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    occupied: list[tuple[int, int]] = []
+    for alias, product in entries:
+        pattern = re.compile(r"(?<!\w)" + re.escape(alias.lower()) + r"(?!\w)", re.UNICODE)
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if any(not (end <= a or start >= b) for a, b in occupied):
+                continue
+            found.append({"product": product, "alias": alias, "start": start, "end": end})
+            occupied.append((start, end))
+    found.sort(key=lambda row: row["start"])
+    return found
+
+
+def _number_at(text: str, start: int, end: int) -> tuple[Decimal, int, int] | None:
+    """Find the last numeric expression in a text slice."""
+    slice_ = text[start:end]
+    matches = list(re.finditer(r"(\d+(?:\.\d+)?)", slice_))
+    candidates: list[tuple[int, int, Decimal]] = []
+    for match in matches:
+        candidates.append((start + match.start(), start + match.end(), Decimal(match.group(1))))
+    for word, value in NUMBER_WORDS.items():
+        for match in re.finditer(r"(?<!\w)" + re.escape(word) + r"(?!\w)", slice_):
+            candidates.append((start + match.start(), start + match.end(), Decimal(str(value))))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda row: row[0])
+    return candidates[-1][2], candidates[-1][0], candidates[-1][1]
+
+
+def _unit_after(text: str, start: int, limit: int = 24) -> str | None:
+    snippet = text[start : start + limit]
+    for token in snippet.split():
+        cleaned = token.strip()
+        if cleaned in UNIT_WORDS:
+            return normalize_unit(cleaned)
+    return None
+
+
+def _paid_span(text: str) -> tuple[int, int] | None:
+    """Character span of an amount that was paid, so it is never read as a price."""
+    match = re.search(r"\bpaid\s+(?:rs\s*)?(\d+(?:\.\d+)?)", text)
+    if match:
+        return match.start(1), match.end(1)
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:rupees?|rs)\s+(?:paid|given)", text)
+    if match:
+        return match.start(1), match.end(1)
+    return None
+
+
+def _price_after(text: str, start: int, end: int) -> tuple[int | None, int, int]:
+    slice_ = text[start:end]
+    paid = _paid_span(text)
+    patterns = [
+        r"(?:at|for|@)\s*(?:rs\s*)?(\d+(?:\.\d+)?)",
+        r"(\d+(?:\.\d+)?)\s*(?:rupees?|rs)\s*(?:each|per)?",
+        r"(\d+(?:\.\d+)?)\s*(?:each|per)",
+    ]
+    for pattern in patterns:
+        for match in re.finditer(pattern, slice_):
+            span_start, span_end = start + match.start(1), start + match.end(1)
+            # "paid 1000 rupees" is the amount settled, not the unit price of
+            # the goods; reading it as a price inflates the transaction total.
+            if paid and span_start < paid[1] and span_end > paid[0]:
+                continue
+            value = int(rupees_to_paise(Decimal(match.group(1))))
+            return value, span_start, span_end
+    return None, -1, -1
+
+
+def _known_party(text: str, names: list[str]) -> str | None:
+    best: tuple[int, str] | None = None
+    for name in names:
+        pattern = re.compile(r"(?<!\w)" + re.escape(name.lower()) + r"(?!\w)", re.UNICODE)
+        match = pattern.search(text)
+        if match and (best is None or match.start() < best[0]):
+            best = (match.start(), name)
+    return best[1] if best else None
+
+
+def _unknown_party(text: str, direction: str) -> str | None:
+    patterns = []
+    if direction == "customer":
+        patterns = [
+            r"\bto\s+([a-z][a-z .'-]{1,35}?)(?=\s+(?:on|for|via|by|credit|cash|upi|rs)\b|$)",
+            r"([a-z][a-z'-]{1,25})[- ]ku\b",
+            r"([a-z][a-z'-]{1,25})\s+ko\b",
+        ]
+    else:
+        patterns = [
+            r"\bfrom\s+([a-z][a-z .&'-]{1,40}?)(?=\s+(?:paid|and|for|at|via|by)\b|$)",
+            r"([a-z][a-z .&'-]{1,40}?)\s+(?:paid|ki)\b",
+        ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if match:
+            candidate = match.group(1).strip(" .-")
+            if candidate and not any(word in candidate for word in ("credit", "cash", "upi", "rupees", "rs")):
+                return candidate.title()
+    return None
+
+
+_UNIT_PATTERN = (
+    r"kg|kgs|kilo|kilos|kilogram|kilograms|g|gm|gms|gram|grams|l|lt|ltr|litre|liter|"
+    r"litres|liters|ml|packet|packets|pack|packs|pkt|pkts|piece|pieces|pcs|pc|dozen|"
+    r"bag|bags|bottle|bottles|box|boxes|unit|units"
+)
+
+_CANDIDATE_STOPWORDS = {
+    "to", "from", "for", "at", "on", "in", "and", "the", "a", "an", "credit", "cash",
+    "upi", "rs", "rupees", "each", "kilo", "kg", "packet", "packets", "piece",
+    "pieces", "some", "one", "two", "three", "four", "five", "six", "seven", "eight",
+    "nine", "ten", "of", "with", "by", "paid", "podu", "vitt", "diya", "kudutha",
+}
+
+
+def _unknown_product_candidate(text: str) -> str | None:
+    """Best-effort noun extraction when a write command names an unknown item."""
+    patterns = (
+        rf"\b(?:sold|sell|selling|bought|buy|buying|purchase[ds]?|purchasing)\s+"
+        rf"(?:\d+(?:\.\d+)?|[a-z]+)\s*(?:(?:{_UNIT_PATTERN})\s+)?(?:of\s+)?([a-z][a-z'-]{{2,30}})",
+        rf"\b(?:sold|sell|bought|buy|purchase[ds]?)\s+([a-z][a-z'-]{{2,30}})\s+(?:{_UNIT_PATTERN})\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if match:
+            candidate = match.group(1).strip("'-")
+            if candidate and candidate not in _CANDIDATE_STOPWORDS:
+                return candidate
+    return None
+
+
+def _payment_method(text: str, default: str) -> str:
+    if any(word in text for word in ("credit", "udhaar", "udhar", "kadan", "baaki", "பாக்கி", "கடன்", "उधार", "అప్పు")):
+        return "credit"
+    if any(word in text for word in ("upi", "gpay", "google pay", "phonepe", "phone pe", "paytm", "online")):
+        return "upi"
+    if any(word in text for word in ("cash", "rokkam", "பணம்", "नकद", "నగదు")):
+        return "cash"
+    if any(word in text for word in ("unpaid", "not paid", "balance")):
+        return "unpaid"
+    return default
+
+
+def _amount_paid(text: str) -> int | None:
+    span = _paid_span(text)
+    if span is None:
+        return None
+    return int(rupees_to_paise(Decimal(text[span[0] : span[1]])))
+
+
+def _expense_category(text: str) -> str:
+    for keyword, category in EXPENSE_KEYWORDS.items():
+        if keyword in text:
+            return category
+    return "Miscellaneous"
+
+
+def _base_intent(language: str) -> dict[str, Any]:
+    return {
+        "intent": "UNKNOWN",
+        "language": language,
+        "customer_name": None,
+        "supplier_name": None,
+        "items": [],
+        "payment_method": None,
+        "amount_paid_paise": None,
+        "discount_paise": 0,
+        "amount_paise": None,
+        "category": None,
+        "description": None,
+        "missing_fields": [],
+        "clarification_question": None,
+        "confidence": 0.55,
+    }
+
+
+def _canonicalize_names(text: str) -> str:
+    for script, latin in sorted(SCRIPT_NAME_ALIASES.items(), key=lambda item: len(item[0]), reverse=True):
+        text = text.replace(script, latin)
+    return text
+
+
+def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
+    raw = text.strip()
+    normalized = _canonicalize_names(_normalize(raw))
+    language = _detect_language(normalized)
+    result = _base_intent(language)
+    entries = _find_all_products(db, shop)
+    mentions = _product_mentions(normalized, entries)
+    customers = [c.name for c in db.scalars(select(Customer).where(Customer.shop_id == shop.id))]
+    suppliers = [s.name for s in db.scalars(select(Supplier).where(Supplier.shop_id == shop.id))]
+
+    # Language command
+    if "switch to" in normalized or "language" in normalized or "பாஷை" in normalized:
+        for word, code in LANGUAGE_HINTS.items():
+            if word in normalized:
+                result.update({"intent": "CHANGE_LANGUAGE", "language": code})
+                return result
+        result.update(
+            {
+                "intent": "CHANGE_LANGUAGE",
+                "missing_fields": ["language"],
+                "clarification_question": "Which language should I use: English, Tamil, Hindi or Telugu?",
+            }
+        )
+        return result
+
+    if normalized in ("help", "what can you do", "commands", "show commands") or "what can i say" in normalized:
+        result["intent"] = "HELP"
+        return result
+
+    if any(word in normalized for word in ("cancel last", "undo", "reverse", "cancel the last")):
+        result["intent"] = "REVERSE_TRANSACTION"
+        result["missing_fields"] = ["transaction"]
+        result["clarification_question"] = "Which recent transaction should I reverse? Open its details and choose Reverse."
+        return result
+
+    # Query intents are checked before write intents.
+    if any(phrase in normalized for phrase in ("low stock", "low-stock", "out of stock", "reorder", "restock", "which items are out", "show low")):
+        result["intent"] = "CHECK_LOW_STOCK"
+        return result
+
+    if any(phrase in normalized for phrase in ("how much", "available", "in stock", "stock of", "do i have")) and mentions:
+        result["intent"] = "CHECK_STOCK"
+        result["items"] = [{"product_name": mention["product"].name} for mention in mentions]
+        return result
+
+    if any(word in normalized for word in ("owe", "owes", "balance", "due", "outstanding", "khata")):
+        if any(name.lower() in normalized for name in suppliers) or "supplier" in normalized or "payable" in normalized:
+            result["intent"] = "CHECK_SUPPLIER_BALANCE"
+            result["supplier_name"] = _known_party(normalized, suppliers)
+        else:
+            result["intent"] = "CHECK_CUSTOMER_BALANCE"
+            result["customer_name"] = _known_party(normalized, customers)
+        return result
+
+    if any(phrase in normalized for phrase in ("sales summary", "today's sales", "todays sales", "how much profit", "profit", "report", "summary", "insight", "top selling", "best seller", "sells the most", "this week", "this month")):
+        if "profit" in normalized:
+            result["intent"] = "GET_PROFIT_SUMMARY"
+        elif "insight" in normalized or "restock" in normalized or "best seller" in normalized or "sells the most" in normalized:
+            result["intent"] = "GET_BUSINESS_INSIGHTS"
+        elif "report" in normalized or "summary" in normalized:
+            result["intent"] = "GET_BUSINESS_REPORT"
+        else:
+            result["intent"] = "GET_SALES_SUMMARY"
+        return result
+
+    # Expense
+    expense_word = any(word in normalized for word in EXPENSE_KEYWORDS)
+    if expense_word and any(word in normalized for word in ("paid", "pay", "spent", "expense", "bill")):
+        amount_match = re.search(r"(\d+(?:\.\d+)?)", normalized)
+        result.update(
+            {
+                "intent": "CREATE_EXPENSE",
+                "category": _expense_category(normalized),
+                "description": raw[:200],
+                "amount_paise": int(rupees_to_paise(Decimal(amount_match.group(1)))) if amount_match else None,
+                "payment_method": _payment_method(normalized, "cash"),
+            }
+        )
+        if result["amount_paise"] is None:
+            result["missing_fields"] = ["amount"]
+            result["clarification_question"] = "How much was the expense?"
+        return result
+
+    # Account payment
+    known_customer = _known_party(normalized, customers)
+    known_supplier = _known_party(normalized, suppliers)
+    payment_verb = any(
+        word in normalized for word in ("paid", "payment", "collected", "received")
+    )
+    if payment_verb and (known_customer or known_supplier) and not mentions:
+        amount_match = (
+            re.search(r"paid\s+(?:rs\s*)?(\d+(?:\.\d+)?)", normalized)
+            or re.search(r"(\d+(?:\.\d+)?)\s*(?:rupees?|rs)", normalized)
+            or re.search(r"(\d+(?:\.\d+)?)", normalized)
+        )
+        if known_supplier and (not known_customer or len(known_supplier) > len(known_customer)):
+            result.update({"intent": "RECORD_SUPPLIER_PAYMENT", "supplier_name": known_supplier})
+        else:
+            result.update({"intent": "RECORD_CUSTOMER_PAYMENT", "customer_name": known_customer})
+        result["amount_paise"] = int(rupees_to_paise(Decimal(amount_match.group(1)))) if amount_match else None
+        result["payment_method"] = _payment_method(normalized, "cash")
+        if result["amount_paise"] is None:
+            result["missing_fields"] = ["amount"]
+            result["clarification_question"] = "How much was paid?"
+        return result
+
+    # Create customer / supplier
+    if any(phrase in normalized for phrase in ("add customer", "new customer", "add a customer")):
+        name = re.search(r"(?:named|name is|called)\s+([a-z][a-z .'-]{1,50})", normalized)
+        result["intent"] = "CREATE_CUSTOMER"
+        result["customer_name"] = name.group(1).strip().title() if name else None
+        if not result["customer_name"]:
+            result["missing_fields"] = ["customer_name"]
+            result["clarification_question"] = "What is the customer's name?"
+        return result
+    if any(phrase in normalized for phrase in ("add supplier", "new supplier", "add a supplier")):
+        name = re.search(r"(?:named|name is|called)\s+([a-z][a-z .&'-]{1,50})", normalized)
+        result["intent"] = "CREATE_SUPPLIER"
+        result["supplier_name"] = name.group(1).strip().title() if name else None
+        if not result["supplier_name"]:
+            result["missing_fields"] = ["supplier_name"]
+            result["clarification_question"] = "What is the supplier's name?"
+        return result
+    if any(phrase in normalized for phrase in ("add product", "new product")):
+        result["intent"] = "CREATE_PRODUCT"
+        result["missing_fields"] = ["product_details"]
+        result["clarification_question"] = "Open Inventory → Add product to enter the name, unit and prices."
+        return result
+
+    # Stock adjustment. The product name often sits between the verb and the
+    # word "stock" ("adjust sugar stock"), so the trigger is a regex rather
+    # than a fixed phrase.
+    adjustment_trigger = re.search(
+        r"\b(adjust|adjustment|correct(?:ion)?|reduce|decrease|remove|increase|add|found|shrink|loss)\b"
+        r".*\b(stock|quantity|count)\b|\b(damaged|damage|wastage|expired|spoiled|moldy)\b",
+        normalized,
+    )
+    if adjustment_trigger:
+        change = _number_at(normalized, 0, len(normalized))
+        result["intent"] = "ADJUST_STOCK"
+        result["items"] = [{"product_name": mention["product"].name} for mention in mentions]
+        if change is not None:
+            magnitude = float(change[0])
+            increase = any(
+                word in normalized
+                for word in ("increase", "add ", "found", "received more", "gain")
+            )
+            decrease = any(
+                word in normalized
+                for word in (
+                    "reduce", "decrease", "remove", "shrink", "lost", "loss",
+                    "damaged", "damage", "wastage", "expired", "spoiled",
+                )
+            )
+            # "damage" and "wastage" are losses; otherwise the verb decides.
+            if decrease or not increase:
+                magnitude = -magnitude
+            result["adjustment_quantity"] = magnitude
+        else:
+            result["adjustment_quantity"] = None
+        result["reason"] = (
+            "Damaged / wastage"
+            if any(word in normalized for word in ("damag", "wast", "expired", "spoiled", "moldy"))
+            else "Stock adjustment"
+        )
+        if not mentions:
+            result["missing_fields"].append("product")
+        if change is None:
+            result["missing_fields"].append("quantity")
+        if result["missing_fields"]:
+            result["clarification_question"] = "Which product and how many units should be adjusted?"
+        return result
+
+    # Purchase
+    purchase_words = ("bought", "purchase", "purchased", "added", "received stock", "stock aaya", "வாங்கின", "खरीद", "కొన్న")
+    is_purchase = any(word in normalized for word in purchase_words)
+    # Sale
+    sale_words = ("sold", "sell", "sale", "gave", "given", "vitt", "விற்ற", "बेच", "बेचा", "दिया", "दी", "अम्मा", "అమ్మ", "kudutha", "diya")
+    is_sale = any(word in normalized for word in sale_words)
+    if mentions and not is_purchase and not is_sale:
+        if any(word in normalized for word in ("credit", "udhaar", "udhar", "kadan", "கடன்", "उधार", "అప్పు", "-ku", " ko ")):
+            is_sale = True
+        elif "from " in normalized:
+            is_purchase = True
+
+    if is_purchase or is_sale:
+        intent_type = "CREATE_PURCHASE" if is_purchase else "CREATE_SALE"
+        default_method = "unpaid" if is_purchase else "cash"
+        payment = _payment_method(normalized, default_method)
+        items: list[dict[str, Any]] = []
+        occupied_prices: list[tuple[int, int]] = []
+        # Find price phrases first, bounded by the next product mention.
+        for index, mention in enumerate(mentions):
+            boundary = mentions[index + 1]["start"] if index + 1 < len(mentions) else len(normalized)
+            price, price_start, price_end = _price_after(normalized, mention["end"], boundary)
+            mention["price_paise"] = price
+            if price is not None:
+                occupied_prices.append((price_start, price_end))
+
+        for index, mention in enumerate(mentions):
+            previous_end = mentions[index - 1]["end"] if index > 0 else 0
+            quantity_info = _number_at(normalized, max(previous_end, mention["start"] - 45), mention["start"])
+            if quantity_info and any(
+                quantity_info[1] < p_end and quantity_info[2] > p_start for p_start, p_end in occupied_prices
+            ):
+                quantity_info = None
+            quantity = quantity_info[0] if quantity_info else None
+            unit = None
+            if quantity_info:
+                unit = _unit_after(normalized, quantity_info[2], 20)
+            if quantity is None:
+                boundary = mentions[index + 1]["start"] if index + 1 < len(mentions) else min(len(normalized), mention["end"] + 40)
+                after = normalized[mention["end"] : boundary]
+                number = re.search(r"(\d+(?:\.\d+)?)", after)
+                if number:
+                    quantity = Decimal(number.group(1))
+                    unit = _unit_after(normalized, mention["end"] + number.end(), 20)
+            if unit is None:
+                unit = _unit_after(normalized, mention["end"], 20)
+            items.append(
+                {
+                    "product_name": mention["product"].name,
+                    "quantity": float(quantity) if quantity is not None else None,
+                    "unit": unit or mention["product"].unit,
+                    "unit_price_paise": mention.get("price_paise"),
+                }
+            )
+
+        result["intent"] = intent_type
+        result["items"] = items
+        result["payment_method"] = payment
+        result["amount_paid_paise"] = _amount_paid(normalized)
+        if payment == "credit" or is_sale:
+            result["customer_name"] = _known_party(normalized, customers) or _unknown_party(normalized, "customer")
+        if is_purchase:
+            result["supplier_name"] = _known_party(normalized, suppliers) or _unknown_party(normalized, "supplier")
+        if not items:
+            unknown = _unknown_product_candidate(normalized)
+            if unknown:
+                result["missing_fields"].append(f"product:{unknown}")
+                result["clarification_question"] = (
+                    f"I could not find “{unknown}” in your shop. Which product did you mean?"
+                )
+            else:
+                result["missing_fields"].append("items")
+                result["clarification_question"] = "Which product and quantity did you mean?"
+        for item in items:
+            if item["quantity"] is None:
+                result["missing_fields"].append(f"quantity:{item['product_name']}")
+        if payment == "credit" and not result["customer_name"]:
+            result["missing_fields"].append("customer")
+        if is_purchase and payment == "unpaid" and not result["supplier_name"]:
+            result["missing_fields"].append("supplier")
+        if result["missing_fields"] and not result["clarification_question"]:
+            first = result["missing_fields"][0]
+            if first.startswith("quantity:"):
+                result["clarification_question"] = f"How many {first.split(':', 1)[1]} did you mean?"
+            elif first == "customer":
+                result["clarification_question"] = "Which customer should I add this credit to?"
+            elif first == "supplier":
+                result["clarification_question"] = "Which supplier is this purchase from?"
+            else:
+                result["clarification_question"] = "I need one more detail to prepare this transaction."
+        return result
+
+    result["clarification_question"] = (
+        "I could not identify a shop operation. Try: “Sold 2 kg sugar to Ramesh on credit” or open manual entry."
+    )
+    return result

@@ -1,0 +1,48 @@
+# Testing
+
+## Automated
+
+- `cd backend && python -m pytest -q` runs the API on isolated temporary SQLite databases. The acceptance scenario sends the five exact commands through the keyless text fallback, previews each, confirms each, and verifies the financial and inventory outcomes. No network calls are required.
+- `npm run typecheck` and `npx expo install --check` check TypeScript and Expo SDK dependencies.
+- `npm run test:web` uses Playwright against a running Docker demo. The suite asserts whichever parser is active, so the same tests pass against a no-key build (local text parser) and a keyed build (Groq interpretation). Override `VOICELEDGER_TEST_URL` if needed. These tests write demo data; use an isolated project volume.
+
+## Pixel 10 Pro test plan
+
+1. Enable USB debugging, unlock the phone, plug in a data-capable USB cable, and accept the authorization dialog. Confirm `adb devices -l` lists an authorized device. At implementation time ADB listed none.
+2. Run Expo Go against the LAN-accessible API URL from the README. Verify onboarding and the manual sale/credit/payment screens.
+3. With a fresh server key, record the ₹98 command. Check denial/retry, transcript correction, stock and balance preview, and success speech. Test separate English, Tamil, Hindi, Telugu and code-mixed samples with consent.
+4. After loading catalog and Khata online, disconnect, save a local draft, reconnect, inspect the new server preview and confirm. Verify duplicate retry does not create a second entry.
+
+## Docker checks
+
+Run from the repository root without `.env` or a key. Check `/`, `/api/v1/health`, `/api/docs`, a transaction detail URL after browser refresh, then recreate the API container and check saved data. The default is 3000; the development host has Dokploy listening there, so its QA instance uses 3300.
+
+## Recorded QA
+
+- 57 backend tests passed, including all five acceptance commands and exact paise values.
+- Three Chromium flows passed against both builds: a small-viewport typed Tanglish credit sale and detail refresh, manual desktop-width cash sale, and a persistent offline draft round-trip.
+- No-key build confirmed: `/voice/transcribe` returns `503 STT_NOT_CONFIGURED` with an actionable message, `/voice/interpret` still returns a correct ₹98 draft from the deterministic local parser, and the app shows "Voice transcription is not set up on the server yet" instead of failing.
+- Confirmed transaction count was unchanged after replacement of the Docker API container with the same SQLite volume.
+- Expo Web and Android bundles exported.
+
+## Native Android verification (Pixel_10_Pro AVD, Android API 37, Expo Go 54.0.8)
+
+- Onboarding, all five tabs, Alerts, Settings, the manual sale sheet, the transaction-history route, the account route and the transaction-detail route all render and work.
+- Microphone permission denial shows a recovery message and manual onboarding continues.
+- **Voice works end to end.** A synthetic English command was played into the emulator microphone, recorded by the app, uploaded to the server, transcribed by Groq Whisper and understood by Groq intent extraction. The preview showed `2 kg Sugar × ₹44 = ₹88`, and after confirmation the API returned one `source: "voice"` sale, 18 kg sugar remaining, and ₹88 collected in cash. [Voice preview](screenshots/pixel-10-pro-voice-preview.png) · [Voice confirmed](screenshots/pixel-10-pro-voice-confirmed.png)
+- Spoken feedback was measured at the emulator's audio output: digital silence at −91 dB baseline versus −37 dB peak while the app read back a draft preview.
+- The typed Tanglish command showed a ₹98 credit sale with no writes until confirmation; after confirmation the API showed one sale, 18 kg sugar, 9 tea packets and ₹98 due. [Native review](screenshots/pixel-10-pro-review.png)
+
+## Voice defects found and fixed
+
+1. **The permission prompt was hidden behind the voice sheet.** The microphone permission was requested after the sheet opened, so the Android dialog rendered underneath it and the button looked dead. The permission is now requested before the sheet opens, with an "Opening the microphone…" state and an "Open phone settings" action when access is denied.
+2. **Groq silently rejected most intent calls.** `openai/gpt-oss-20b` is a reasoning model; its hidden reasoning tokens consumed the 700-token budget, so Groq answered `400 json_validate_failed` and every command quietly fell back to the local parser. The request now uses `max_tokens: 2048` and `reasoning_effort: "low"`, retries once on 429/5xx, and reports provider failures in `provider_note` instead of pretending nothing happened.
+3. **The app required an extra tap after speaking.** The transcript is now understood automatically, and the transcript stays in the box so it can be corrected.
+4. **One error message covered three different faults.** "Groq API key not configured, or server unavailable" now distinguishes an unreachable server from a server without a key.
+5. **A missing server key blocked recording entirely.** The key is read only on the server; `.env` is git-ignored, and the no-key path is covered by the backend and Playwright suites.
+
+## Still unverified
+
+- Real regional speech (Tamil, Hindi, Telugu and code-mixed) has not been recorded on a physical phone; only synthetic English clips have been transcribed end to end.
+- Regional spoken replies are not implemented; responses are read out in English only.
+- Physical-device microphone, speaker and offline reconnect behaviour are unverified.

@@ -1,9 +1,9 @@
 FROM node:22-alpine AS web-build
 WORKDIR /app
-COPY package.json ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps --no-audit --no-fund
 COPY . .
-ARG EXPO_PUBLIC_API_URL=/api
+ARG EXPO_PUBLIC_API_URL=/api/v1
 ENV EXPO_PUBLIC_API_URL=$EXPO_PUBLIC_API_URL
 RUN npm run build:web
 

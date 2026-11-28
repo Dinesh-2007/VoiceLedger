@@ -1,100 +1,100 @@
 # VoiceLedger — Speak. Track. Grow.
 
-VoiceLedger is a voice-first shop ledger prototype for small retailers. The Expo app is shared across Android, iOS and web, with a FastAPI + SQLite backend. Financial amounts are calculated by deterministic backend code; every sale and purchase is previewed and explicitly confirmed before it changes records.
-
-## Start with Docker
-
 ```sh
-git clone REPOSITORY_URL
+git clone https://github.com/Dinesh-2007/VoiceLedger.git
 cd VoiceLedger
 docker compose up --build
 ```
 
-Open [http://localhost:3000](http://localhost:3000). No `.env` or API key is needed. The database is stored in the `voiceledger-data` volume and receives a small, idempotent demo shop on first start. API docs are at [http://localhost:3000/api/docs](http://localhost:3000/api/docs).
+Open **http://localhost:3000**. No `.env`, API key, account, or signup is required. Choose **Try Demo Shop**, select a language, and continue with manual entry. If 3000 is occupied, use `VOICELEDGER_PORT=3300 docker compose up --build` and open port 3300 instead.
 
-## What works
+VoiceLedger helps Indian kirana shopkeepers replace disconnected notebooks for inventory, customer credit, supplier payments, and expenses. Speak or type a command, review the proposed changes, then confirm. The same transaction engine handles manual and voice entry.
 
-- Dashboard with sales, estimated gross profit, customer/supplier balances and low-stock count, calculated from SQLite records.
-- Product inventory, product creation, manual sale and purchase drafts, transaction history, customer Khata, expenses and reports.
-- Sale/purchase preview followed by an explicit confirmation request. Stock and balance updates run atomically; insufficient stock and duplicate idempotency keys are rejected.
-- Customer collections and supplier payments also have preview/confirmation steps and update the matching Khata balance.
-- Local command parser for a useful subset of English sale, purchase and inventory requests. It creates a draft and asks the user to review it; it never writes a transaction directly.
-- Cross-platform audio recording through Expo Audio. Audio transcription and structured intent extraction use optional Groq services; set `GROQ_API_KEY` on the backend to enable them. Without it, transcription returns a clear configuration error while manual workflows remain usable.
-- English, Hindi, Tamil, Telugu and mixed-language command examples; UI copy currently defaults to English.
+| Mobile-width dashboard | Transaction review |
+| --- | --- |
+| ![VoiceLedger dashboard](docs/screenshots/dashboard.png) | ![VoiceLedger showing a credit-sale preview and its stock and Khata effects](docs/screenshots/transaction-review.png) |
 
-## Architecture
+## What you can try
 
-```text
-Expo Router app ── REST /api ── FastAPI ── SQLAlchemy ── SQLite volume
-       │                           │
-       └─ local command parser     └─ optional Groq speech/intent providers
-```
+- **Home:** live sales, estimated operating profit, balances, collections, expenses, and recent activity.
+- **Inventory and Khata:** products and stock movements, customers and suppliers, opening balances, ledger statements, and payments.
+- **Transactions:** sales, purchases, expenses, adjustments, and supported reversals. Prices and totals are checked on the server. Stock and account changes commit together. UPI payments are recorded as reported, not bank-verified.
+- **Voice:** Groq Whisper and structured intent extraction when configured; a local text parser when they are not. The local parser runs on the backend and still needs a connection to VoiceLedger.
+- **Reports:** date filters, sales and profit trends, cash and UPI flows, current balances, inventory cost, and deterministic insights. Reported operating profit is not statutory accounting.
+- **Offline:** previously loaded catalog, parties, recent activity, and dashboard are cached in native Expo SQLite or web IndexedDB. When preview fails for lack of connectivity, choose **Keep as offline draft**. In **Alerts**, review the fresh server preview after reconnecting before confirming. Pending and conflicting entries are labelled; they do not count in totals. The web shell does not support an offline cold start or refresh.
 
-The AI layer only returns validated structured intent. It has no database write path. `POST /api/transactions/preview` validates a draft and computes totals; `POST /api/transactions/{id}/confirm` is the only transaction commit path. A confirm idempotency key prevents accidental repeated submissions.
+### Demo commands
 
-## Local development
+From a fresh **Anand Kirana Store** installation, try these in order:
 
-Backend:
+1. `Ramesh-ku 2 kilo sugar, oru tea packet, credit-la podu.`
+2. `Bought 20 oil packets at 100 rupees each from Kumar Traders. Paid 1000 by UPI.`
+3. `Sold 5 oil packets for 150 each, cash.`
+4. `Paid 500 rupees electricity bill in cash.`
+5. `Ramesh paid 50 rupees through UPI.`
 
-```sh
-cd backend
-python -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
+Expected: **₹848 sales, ₹579 COGS, ₹269 gross profit, ₹500 expenses, −₹231 operating profit, ₹48 receivable, and ₹1,000 payable**. Cash: ₹750 in, ₹500 out. UPI: ₹50 in, ₹1,000 out. Sugar, Tea, and Oil finish at 18 kg, 9 packets, and 25 packets.
 
-Expo (from repository root):
+Other examples: `How much sugar is available?`, `Show low-stock products.`, `रमेश को दो किलो चीनी उधार दी।`, `ரமேஷுக்கு இரண்டு கிலோ சர்க்கரை கடனாக விற்றேன்.`, `రమేష్‌కు రెండు కిలోల చక్కెర అప్పుగా అమ్మాను.`
 
-```sh
-npm install
-npm run start       # Expo Go / device
-npm run web         # web dev server
-```
+Demo data is seeded once; restarts do not reset it. Use a separate Compose project name, e.g. `docker compose -p voiceledger-fresh up --build`, for a fresh demo volume. Do not overwrite a database you want to keep. The old pre-v2 schema is detected but not imported automatically; back it up and use a fresh database.
 
-For a physical phone, set `EXPO_PUBLIC_API_URL` to the computer's LAN address, such as `http://192.168.1.20:8000/api`. Docker web uses relative `/api` requests through Nginx.
+## Optional Groq configuration
 
-## Voice provider configuration
+Copy `.env.example` to `.env`, set a **server-only** `GROQ_API_KEY` from [Groq Console](https://console.groq.com/keys), and rerun Compose so it picks up the environment. Never put keys in an `EXPO_PUBLIC_*` variable, source control, or a screenshot.
 
-Copy `.env.example` if desired. `GROQ_API_KEY` is server-only. `GROQ_TRANSCRIPTION_MODEL` and `GROQ_INTENT_MODEL` can override defaults. Groq is an optional replaceable provider; it is not represented as the official Wispr Flow API. The parser fallback handles a limited English command subset and clearly marks unsupported phrases for manual entry.
+| Variable | Default |
+| --- | --- |
+| `GROQ_API_KEY` | empty; transcription unavailable, local text parser enabled |
+| `GROQ_STT_MODEL` | `whisper-large-v3-turbo` |
+| `GROQ_LLM_MODEL` | `openai/gpt-oss-20b`; override if needed |
+| `DEMO_MODE` | `true`; set `false` on a fresh database for an empty shop setup |
+| `VOICELEDGER_PORT` | `3000` |
+| `EXPO_PUBLIC_API_URL` | `/api/v1` for Docker Web; set explicitly for devices |
 
-## Tests
+Web microphone access requires localhost or HTTPS. Expo Audio uses MediaRecorder on web and the native recorder on iOS/Android. Transcripts are editable before interpretation. Recordings are sent to Groq when enabled; use synthetic demo records only. A microphone permission denial does not block text or manual entry.
 
-```sh
-cd backend && python -m pytest
-npm run typecheck
-```
+## Local development and testing
 
-The backend tests cover no-key startup, seeded data, the ₹98 multi-item credit sale, collection confirmation, inventory updates, duplicate confirmations and insufficient stock. Native microphone behavior, offline synchronization, regional speech recognition quality and device permission behavior still need device testing. This is a hackathon prototype, not production accounting software: it has no authentication, tenant isolation, cloud sync, GST compliance or verified payment integration. Do not enter real customer data into a publicly exposed instance.
-
-## Demo and submission assets
-
-- [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md): three-minute ₹98 credit sale walkthrough.
-- [`docs/PITCH_DECK_OUTLINE.md`](docs/PITCH_DECK_OUTLINE.md): required pitch sections and market research placeholders.
-- [`docs/HACKATHON_CHECKLIST.md`](docs/HACKATHON_CHECKLIST.md): current readiness and outstanding team work.
-- [`docs/VOICELEDGER_SESSION_HANDOFF.docx`](docs/VOICELEDGER_SESSION_HANDOFF.docx): current state and next-session instructions. Its maintained source is `docs/VOICELEDGER_SESSION_HANDOFF.md`.
-
-## Session handoff rule
-
-Before ending each AI development session, append its date, changes, verification results, blockers, and the exact next step to `docs/VOICELEDGER_SESSION_HANDOFF.md`, then regenerate the DOCX:
+**Backend** (Python 3.12 recommended):
 
 ```sh
 cd backend
+python -m venv .venv
 . .venv/bin/activate
-pip install -r ../docs/requirements.txt
-cd ..
-python scripts/update_handoff_docx.py
+pip install -r requirements.txt
+python -m pytest -q
+uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Keep prior dated entries in the session log so a later AI session can resume without losing project history.
+The API starts with Alembic migrations and persists records in SQLite. Swagger: [Docker](http://localhost:3000/api/docs) or [local backend](http://localhost:8000/api/docs). `DATABASE_URL`, `APP_TIMEZONE`, and `CORS_ORIGINS` are backend settings. See [Architecture](docs/ARCHITECTURE.md) and [API](docs/API.md).
 
-## Known gaps
+**Expo** (Node 22 or compatible):
 
-- All 16 screens in the supplied image now have a connected UI flow, including first-run onboarding, editable shop profile, language selection, permission choice, voice command, confirmation/success, product detail/edit, alerts and settings. Expo export and TypeScript checks pass, but the click-through flow still needs manual browser/device verification.
-- The larger master prompt's remaining screens and deeper workflows, regional UI translations, offline write queue/synchronization, charts, and production audit/reversal flows remain future work.
-- Styling currently uses React Native `StyleSheet`; NativeWind and Reanimated are not wired in. Zustand and TanStack Query are used for client state and server cache.
-- `npm audit` still reports 17 transitive Expo toolchain advisories (12 moderate, 5 high) after compatible fixes. Clearing all requires a major SDK/router upgrade; the current lockfile stays on SDK 54 and the Expo web export passes.
-- The project is a local Git repository with no public GitHub remote. Add the team's repository URL, publish the source, record the demo video, and create the pitch PDF before submission.
+```sh
+npm ci --legacy-peer-deps
+npm run typecheck
+npm run build:web
+EXPO_PUBLIC_API_URL=http://localhost:8000/api/v1 npm run web
+```
 
-## Stack
+**Pixel / Android:** Put the phone and computer on the same LAN. Run `EXPO_PUBLIC_API_URL=http://<computer-lan-ip>:8000/api/v1 npm start`, then open the QR code in a compatible Expo Go build. Do not use `localhost` on the phone for a backend on the computer. For USB testing, enable USB debugging, unlock the device, accept the authorization dialog, and verify `adb devices -l`. See [Testing](docs/TESTING.md).
 
-Expo SDK 54, Expo Router, TypeScript, React Native, Zustand, TanStack Query, Expo Audio, FastAPI, Pydantic, SQLAlchemy and SQLite. SDK 54 retains iOS Expo Go compatibility; Expo docs list SDK 55+ as unavailable in the App Store version of Expo Go. Recheck SDK compatibility before a release build.
+**Browser integration tests** (writes to the selected demo shop; use an isolated Compose project):
+
+```sh
+npx playwright install chromium
+VOICELEDGER_TEST_URL=http://localhost:3300 npm run test:web
+```
+
+## Architecture and limits
+
+`app/` and `components/` are Expo Router screens and React Native UI; `lib/` handles transport, local storage, sync, and translations. `backend/app/` contains FastAPI routes, provider adapters, SQLite models, and the transaction engine. `backend/migrations/` holds database revisions. `deploy/` and Compose serve the Expo web build and proxy requests; `docs/` contains submission and testing material.
+
+This is an unauthenticated single-shop hackathon prototype. Do not put it on the open internet with real customer data or an unrestricted provider key. Regional text parsing covers representative commands; UI translation is partial; native microphone, regional speech accuracy, and native offline behavior require physical-device QA. Some screens use shared forms and overlays rather than separate routes. The UI uses React Native StyleSheet and accessible bar views rather than NativeWind or Gifted Charts. See the [submission checklist](docs/HACKATHON_CHECKLIST.md) for remaining work.
+
+## Demo and submission
+
+- [Three-minute demo script](docs/DEMO_SCRIPT.md) · [Pitch outline](docs/PITCH_DECK_OUTLINE.md) · [Pitch deck](docs/VOICELEDGER_PITCH.pdf)
+- The public repository and Docker launch are separate from submitting the project. A team member still needs to push/review the final commit, record and upload the video, and submit the links.
+- Suggested team contributions: collect real speaker test clips with consent, verify multilingual recognition on the Pixel, review test cases, and document original contributions accurately.

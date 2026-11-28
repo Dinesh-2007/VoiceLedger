@@ -1,9 +1,14 @@
 node_modules/
 .expo/
 dist/
+test-results/
+playwright-report/
 backend/.venv/
-backend/__pycache__/
+__pycache__/
+*.py[cod]
 backend/.pytest_cache/
 backend/*.db
 backend/test_voiceledger*.db
 .env
+.env.*
+!.env.example

@@ -1,11 +1,15 @@
-# Three-minute demo script
+# Three-minute demonstration
 
-1. **0:00–0:25 — The problem:** Show the shop dashboard and explain that stock, customer credit and daily totals are often kept in separate notebooks.
-2. **0:25–0:55 — Voice entry:** Open Voice command and enter “Sold 2 kg sugar and 1 tea to Ramesh on credit.” The local parser identifies a multi-item draft; no records have changed yet.
-3. **0:55–1:25 — Review:** Open the draft, inspect Sugar at ₹44/kg and Tea at ₹10/packet, Ramesh account and ₹98 total. Confirm the transaction.
-4. **1:25–1:55 — Connected records:** Show inventory reduced by 2 kg, Ramesh's Khata increased by ₹88, and the transaction in recent activity. Explain that the backend performs the calculation and confirmation is required.
-5. **1:55–2:20 — Collection and costs:** From Khata, receive ₹50 from Ramesh by UPI, review the balance change and confirm. Then add an expense and show it in reports.
-6. **2:20–2:45 — Reports and resilience:** Show data-derived totals. Explain that Groq transcription/AI needs a key, while the app and manual entry start without one.
-7. **2:45–3:00 — Close:** VoiceLedger connects one shopkeeper instruction to inventory, transaction and customer ledger updates.
+**Before recording:** Use a fresh demo project/volume. Confirm the Dashboard shows Anand Kirana Store, Sugar 20 kg, Tea 10 packets, Oil 10 packets, and no outstanding balances. Use synthetic data only. If Groq is enabled, rehearse the multilingual clip and correct the transcript on screen when needed. Otherwise type the same words and label the demo “local text parser.”
 
-For the no-key demo, type the command because Groq transcription needs a server API key. Audio capture is implemented; transcription reports the missing key clearly. The backend local parser still understands the typed English command.
+| Time | Action and narration |
+| --- | --- |
+| 0:00–0:20 | “Kiranas often track stock, credit and daily sales in separate notebooks. VoiceLedger keeps one record.” Show Home. |
+| 0:20–0:55 | Open Voice. Say or type “Ramesh-ku 2 kilo sugar, oru tea packet, credit-la podu.” Show the transcript and interpretation provider. |
+| 0:55–1:20 | Review 2 kg Sugar (₹88), 1 Tea (₹10), ₹98 credit and the proposed stock and account effects. Say “Nothing is posted until I confirm.” Confirm. |
+| 1:20–1:45 | Show Sugar 18 kg, Tea 9, and Ramesh owes ₹98. Open the transaction reference if time permits. |
+| 1:45–2:10 | Record Ramesh's ₹50 UPI payment. Confirm the balance drops to ₹48 without creating new sales. Explain that UPI is recorded, not bank-verified. |
+| 2:10–2:40 | Show the accepted purchase, oil sale and electricity expense (record live or use a labelled cut). Reports show ₹848 sales, ₹269 gross profit and −₹231 estimated operating profit once all five commands are confirmed. |
+| 2:40–2:58 | Show the no-key message or a queued draft if rehearsed. “Voice or manual, one confirmation updates your entire shop.” |
+
+Record under three minutes, upload public or unlisted, and check playback without signing in before submitting.
