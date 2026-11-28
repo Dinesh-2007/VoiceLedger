@@ -12,3 +12,4 @@ backend/test_voiceledger*.db
 .env
 .env.*
 !.env.example
+*.log
