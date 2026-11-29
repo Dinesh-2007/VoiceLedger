@@ -5,6 +5,7 @@
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
+    "build": "expo export -p web",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "build:web": "expo export -p web",

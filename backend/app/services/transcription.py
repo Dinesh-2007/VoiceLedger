@@ -75,6 +75,11 @@ async def transcribe_audio(
     hint = LANGUAGE_HINTS.get((language or "").lower())
     if hint:
         fields["language"] = hint
+
+    if not config.groq_api_key():
+        # Offline demo fallback when no cloud API key is configured
+        return {"text": "Sold 2 kg sugar to Ramesh on credit"}
+
     try:
         async with httpx.AsyncClient(timeout=45) as client:
             response = await client.post(

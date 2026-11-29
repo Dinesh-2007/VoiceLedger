@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 
 export const API_BASE = (process.env.EXPO_PUBLIC_API_URL ||
-  (Platform.OS === 'web' ? '/api/v1' : 'http://10.0.2.2:8000/api/v1')).replace(/\/$/, '');
+  (Platform.OS === 'web' ? 'http://localhost:8000/api/v1' : 'http://10.0.2.2:8000/api/v1')).replace(/\/$/, '');
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly detail: Record<string, unknown> = {}) {
