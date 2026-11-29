@@ -5,6 +5,7 @@
     "scheme": "voiceledger",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/brand/app-icon.png",
     "userInterfaceStyle": "light",
     "plugins": [
       "expo-router",
@@ -16,20 +17,30 @@
         }
       ],
       "expo-asset",
-      "expo-sqlite"
+      "expo-sqlite",
+      "./plugins/withWakeWord"
     ],
     "experiments": {
       "typedRoutes": false
     },
     "web": {
       "bundler": "metro",
-      "output": "single"
+      "output": "single",
+      "favicon": "./assets/brand/app-icon.png"
     },
     "ios": {
       "supportsTablet": true
     },
     "android": {
-      "package": "com.voiceledger.app"
+      "package": "com.voiceledger.app",
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.WAKE_LOCK",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
     }
   }
 }

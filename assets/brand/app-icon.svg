@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>VoiceLedger app icon</title>
+  <rect width="256" height="256" fill="#5B21B6"/>
+  <g transform="translate(35.84 35.84) scale(.72)" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M78 174H61a16 16 0 0 1-16-16V65a16 16 0 0 1 16-16h134a16 16 0 0 1 16 16v93a16 16 0 0 1-16 16h-72l-45 26z"/>
+    <path d="M76 122h17l14-24.25 16 39 16-27.71h40m-37 28h37"/>
+  </g>
+</svg>

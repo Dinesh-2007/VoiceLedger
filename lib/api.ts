@@ -44,7 +44,7 @@ export function paise(value: string) {
   return result;
 }
 
-export async function transcribeAudio(uri: string, language: string): Promise<string> {
+export async function transcribeAudio(uri: string): Promise<string> {
   const body = new FormData();
   if (Platform.OS === 'web') {
     const blob = await (await fetch(uri)).blob();
@@ -53,6 +53,5 @@ export async function transcribeAudio(uri: string, language: string): Promise<st
   } else {
     body.append('audio', { uri, name: 'recording.m4a', type: 'audio/m4a' } as unknown as Blob);
   }
-  body.append('language', language);
   return (await api<{ text: string }>('/voice/transcribe', { method: 'POST', body })).text;
 }

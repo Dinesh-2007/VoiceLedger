@@ -154,17 +154,30 @@ def _detect_language(text: str) -> str:
         return "hi"
     if re.search(r"[\u0C00-\u0C7F]", text):
         return "te"
-    tanglish = any(
-        word in text
-        for word in ("sakkarai", "ennai", "arisi", "paal", "uppu", "podu", "vitt", "kadan", "rendu", "oru", "ku ")
-    )
-    hinglish = any(
-        word in text
-        for word in ("udhaar", "udhar", "cheeni", "chawal", "do kilo", "paanch", "bees", "ko ", "diya", "kharida")
-    )
-    if tanglish or hinglish:
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    cues = {
+        "ta": {"evlo", "evvalavu", "ethana", "ethanai", "irukku", "iruku", "irukkuthu", "irukka", "venum", "pannu", "sollu", "kodu", "kudu", "kadan", "rendu", "podhum", "enna"},
+        "hi": {"kitna", "kitne", "kitni", "bacha", "kharida", "becha", "karo", "paanch", "dikhao"},
+        "te": {"entha", "entho", "undi", "unnai", "konna", "ammudu", "chey", "cheyandi", "ivvu"},
+    }
+    scores = {language: len(words & markers) for language, markers in cues.items()}
+    best = max(scores.values())
+    matches = [language for language, score in scores.items() if score == best and score > 0]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
         return "mixed"
     return "en"
+
+
+_TANGLISH_STOCK_QUESTION = re.compile(
+    r"\b(?:evlo|evvalavu|ethana|ethanai|irukku|iruku|irukkuthu|irukka)\b"
+    r"|\b(?:price|rate|vilai)\s+enna\b"
+)
+_OTHER_ROMAN_STOCK_QUESTION = re.compile(r"\b(?:kitna|kitne|kitni|entha|entho)\b")
+
+# Expand only a known alias, not arbitrary product names or guessed spellings.
+_PRODUCT_ALIAS_VARIANTS = {"sarkkarai": ("sarkarai",)}
 
 
 def _find_all_products(db: Session, shop: Shop) -> list[tuple[str, Product]]:
@@ -174,6 +187,13 @@ def _find_all_products(db: Session, shop: Shop) -> list[tuple[str, Product]]:
         entries.append((product.name, product))
         for alias in db.scalars(select(ProductAlias).where(ProductAlias.product_id == product.id)):
             entries.append((alias.alias, product))
+    exact_names = {name.lower() for name, _ in entries}
+    entries.extend([
+        (variant, product)
+        for name, product in entries
+        for variant in _PRODUCT_ALIAS_VARIANTS.get(name.lower(), ())
+        if variant not in exact_names
+    ])
     entries.sort(key=lambda row: len(row[0]), reverse=True)
     return entries
 
@@ -266,9 +286,10 @@ def _unknown_party(text: str, direction: str) -> str | None:
     patterns = []
     if direction == "customer":
         patterns = [
-            r"\bto\s+([a-z][a-z .'-]{1,35}?)(?=\s+(?:on|for|via|by|credit|cash|upi|rs)\b|$)",
+            r"\bto\s+(.{1,80}?)(?=\s+(?:on|for|via|by|with|credit|cash|upi|rs|today|and)\b|$)",
             r"([a-z][a-z'-]{1,25})[- ]ku\b",
             r"([a-z][a-z'-]{1,25})\s+ko\b",
+            r"(?:^|\s)([\u0B80-\u0BFF]+?)வுக்கு(?=\s|$)",
         ]
     else:
         patterns = [
@@ -279,8 +300,31 @@ def _unknown_party(text: str, direction: str) -> str | None:
         match = re.search(pattern, text)
         if match:
             candidate = match.group(1).strip(" .-")
-            if candidate and not any(word in candidate for word in ("credit", "cash", "upi", "rupees", "rs")):
+            valid = is_customer_name(candidate) if direction == "customer" else bool(candidate)
+            if valid and not (set(candidate.split()) & {"credit", "cash", "upi", "rupees", "rs"}):
                 return candidate.title()
+    return None
+
+
+def is_customer_name(value: str) -> bool:
+    return (
+        1 <= len(value) <= 80
+        and any(ch.isalpha() for ch in value)
+        and all(ch.isalpha() or unicodedata.category(ch).startswith("M") or ch in " .'-’" for ch in value)
+    )
+
+
+def explicit_new_customer_name(text: str) -> str | None:
+    normalized = _normalize(text)
+    patterns = (
+        r"(?:add(?: a)?|create|new)\s+(?:new\s+)?customer\s+(?:(?:named|called)\s+)?(.+)",
+        r"customer\s+(.+?)\s+add\s+pannu",
+        r"(?:புதிய\s+)?வாடிக்கையாளர்\s+(.+?)\s+சேர்க்கவும்",
+    )
+    for pattern in patterns:
+        matched = re.fullmatch(pattern, normalized)
+        if matched and is_customer_name(name := matched[1].strip()):
+            return name.title()
     return None
 
 
@@ -359,6 +403,7 @@ def _base_intent(language: str) -> dict[str, Any]:
         "amount_paise": None,
         "category": None,
         "description": None,
+        "screen": None,
         "missing_fields": [],
         "clarification_question": None,
         "confidence": 0.55,
@@ -400,10 +445,79 @@ def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
         result["intent"] = "HELP"
         return result
 
+    # Hands-free assistant controls. These are handled by the app; the backend
+    # returns a structured action so a spoken command can drive the UI.
+    if any(
+        phrase in normalized
+        for phrase in (
+            "start listening", "listen to me", "wake up", "start voice",
+            "voice mode on", "start the assistant", "start assistant",
+            "hey voiceledger", "hey voice ledger", "ok voiceledger",
+        )
+    ):
+        result["intent"] = "START_LISTENING"
+        return result
+
+    if any(
+        phrase in normalized
+        for phrase in (
+            "stop listening", "go to sleep", "go sleep", "sleep now",
+            "voice mode off", "stop the assistant", "stop assistant",
+            "band karo", "pothum", "podhum", "niruthu",
+        )
+    ):
+        result["intent"] = "STOP_LISTENING"
+        return result
+
+    # Spoken navigation. Only screen nouns count here so "show today's sales"
+    # still answers with numbers instead of jumping to the Reports tab.
+    nav_targets = {
+        "home": "Home", "dashboard": "Home",
+        "inventory": "Inventory", "inventory screen": "Inventory",
+        "inventory tab": "Inventory", "stock screen": "Inventory",
+        "khata": "Khata", "khata screen": "Khata", "khata tab": "Khata",
+        "ledger": "Khata", "ledger screen": "Khata",
+        "reports": "Reports", "report screen": "Reports", "reports tab": "Reports",
+        "insights screen": "Reports",
+        "expenses": "Expenses", "expenses screen": "Expenses", "expenses tab": "Expenses",
+        "alerts": "Alerts", "alerts screen": "Alerts", "alerts tab": "Alerts",
+        "settings": "Settings", "settings screen": "Settings", "settings tab": "Settings",
+        "voice screen": "Voice", "assistant screen": "Voice",
+    }
+    nav_verbs = ("open", "go to", "goto", "take me to", "switch to", "navigate to", "launch")
+    if any(verb in normalized for verb in nav_verbs):
+        for phrase, screen in sorted(nav_targets.items(), key=lambda item: len(item[0]), reverse=True):
+            if phrase in normalized:
+                result["intent"] = "OPEN_SCREEN"
+                result["screen"] = screen
+                return result
+
     if any(word in normalized for word in ("cancel last", "undo", "reverse", "cancel the last")):
         result["intent"] = "REVERSE_TRANSACTION"
-        result["missing_fields"] = ["transaction"]
-        result["clarification_question"] = "Which recent transaction should I reverse? Open its details and choose Reverse."
+        return result
+
+    if any(phrase in normalized for phrase in ("daily closing", "closing summary", "end of day", "galla", "cash drawer")):
+        result["intent"] = "GET_DAILY_CLOSING"
+        return result
+
+    if any(phrase in normalized for phrase in ("recent transactions", "last transactions", "last 5", "recent sales", "transaction history")):
+        result["intent"] = "GET_RECENT_TRANSACTIONS"
+        return result
+
+    if any(phrase in normalized for phrase in ("list products", "show products", "all products", "show inventory", "all items", "what items do i have")):
+        result["intent"] = "LIST_PRODUCTS"
+        return result
+
+    if any(phrase in normalized for phrase in ("list customers", "show customers", "all customers")):
+        result["intent"] = "LIST_CUSTOMERS"
+        return result
+
+    if any(phrase in normalized for phrase in ("list suppliers", "show suppliers", "all suppliers")):
+        result["intent"] = "LIST_SUPPLIERS"
+        return result
+
+    if any(phrase in normalized for phrase in ("expense summary", "today's expenses", "todays expenses", "how much did i spend", "total expenses")):
+        result["intent"] = "GET_EXPENSE_SUMMARY"
         return result
 
     # Query intents are checked before write intents.
@@ -411,8 +525,12 @@ def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
         result["intent"] = "CHECK_LOW_STOCK"
         return result
 
-    write_verbs = ("sold", "sell", "bought", "purchase", "purchased", "விற்ற", "வாங்க", "बेच", "खरीद", "अम्मा", "అమ్మ", "కొన్న")
-    if mentions and not any(w in normalized for w in write_verbs) and any(phrase in normalized for phrase in ("how much", "available", "in stock", "stock of", "do i have", "எவ்வளவு", "இருக்கு", "இருக்கிறது", "எத்தனை", "कितना", "कितनी", "कितने", "स्टॉक", "उपलब्ध", "ఎంత", "స్టాక్", "ఉంది", "ఉన్నాయి")):
+    write_verbs = ("sold", "sell", "bought", "purchase", "purchased", "update", "change", "set", "delete", "remove", "விற்ற", "வாங்க", "बेच", "खरीद", "अम्मा", "అమ్మ", "కొన్న")
+    if mentions and not any(w in normalized for w in write_verbs) and (
+        _TANGLISH_STOCK_QUESTION.search(normalized)
+        or _OTHER_ROMAN_STOCK_QUESTION.search(normalized)
+        or any(phrase in normalized for phrase in ("how much", "available", "in stock", "stock of", "do i have", "price of", "rate of", "cost of", "எவ்வளவு", "இருக்கு", "இருக்கிறது", "எத்தனை", "कितना", "कितनी", "कितने", "स्टॉक", "उपलब्ध", "ఎంత", "స్టాక్", "ఉంది", "ఉన్నాయి"))
+    ):
         result["intent"] = "CHECK_STOCK"
         result["items"] = [{"product_name": mention["product"].name} for mention in mentions]
         return result
@@ -479,27 +597,89 @@ def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
             result["clarification_question"] = "How much was paid?"
         return result
 
-    # Create customer / supplier
-    if any(phrase in normalized for phrase in ("add customer", "new customer", "add a customer")):
-        name = re.search(r"(?:named|name is|called)\s+([a-z][a-z .'-]{1,50})", normalized)
+    # Create / Update / Delete customer & supplier
+    phone_match = re.search(r"\b(\d{10})\b", normalized)
+    explicit_customer = explicit_new_customer_name(raw)
+    if explicit_customer or any(phrase in normalized for phrase in ("add customer", "new customer", "add a customer", "create customer")):
+        name = re.search(
+            r"(?:add(?: a)?|new|create)\s+customer\s+(?:named\s+|called\s+)?([a-z][a-z .'-]{1,40}?)(?:\s+(?:phone|mobile|number|opening|balance|\d)|$)",
+            normalized,
+        )
         result["intent"] = "CREATE_CUSTOMER"
-        result["customer_name"] = name.group(1).strip().title() if name else None
-        if not result["customer_name"]:
-            result["missing_fields"] = ["customer_name"]
-            result["clarification_question"] = "What is the customer's name?"
+        result["customer_name"] = name.group(1).strip().title() if name else explicit_customer
+        if phone_match:
+            result["phone"] = phone_match.group(1)
         return result
-    if any(phrase in normalized for phrase in ("add supplier", "new supplier", "add a supplier")):
-        name = re.search(r"(?:named|name is|called)\s+([a-z][a-z .&'-]{1,50})", normalized)
+    if any(phrase in normalized for phrase in ("add supplier", "new supplier", "add a supplier", "create supplier")):
+        name = re.search(
+            r"(?:add(?: a)?|new|create)\s+supplier\s+(?:named\s+|called\s+)?([a-z][a-z .&'-]{1,40}?)(?:\s+(?:phone|mobile|number|opening|balance|\d)|$)",
+            normalized,
+        )
         result["intent"] = "CREATE_SUPPLIER"
         result["supplier_name"] = name.group(1).strip().title() if name else None
-        if not result["supplier_name"]:
-            result["missing_fields"] = ["supplier_name"]
-            result["clarification_question"] = "What is the supplier's name?"
+        if phone_match:
+            result["phone"] = phone_match.group(1)
         return result
-    if any(phrase in normalized for phrase in ("add product", "new product")):
+    if any(phrase in normalized for phrase in ("delete customer", "remove customer")) and _known_party(normalized, customers):
+        result["intent"] = "DELETE_CUSTOMER"
+        result["customer_name"] = _known_party(normalized, customers)
+        return result
+    if any(phrase in normalized for phrase in ("delete supplier", "remove supplier")) and _known_party(normalized, suppliers):
+        result["intent"] = "DELETE_SUPPLIER"
+        result["supplier_name"] = _known_party(normalized, suppliers)
+        return result
+    if any(phrase in normalized for phrase in ("update customer", "edit customer", "change customer")) or (
+        _known_party(normalized, customers) and "phone" in normalized
+    ):
+        result["intent"] = "UPDATE_CUSTOMER"
+        result["customer_name"] = _known_party(normalized, customers)
+        if phone_match:
+            result["phone"] = phone_match.group(1)
+        return result
+    if any(phrase in normalized for phrase in ("update supplier", "edit supplier", "change supplier")) or (
+        _known_party(normalized, suppliers) and "phone" in normalized
+    ):
+        result["intent"] = "UPDATE_SUPPLIER"
+        result["supplier_name"] = _known_party(normalized, suppliers)
+        if phone_match:
+            result["phone"] = phone_match.group(1)
+        return result
+
+    # Create / Update / Delete product
+    if any(phrase in normalized for phrase in ("add product", "new product", "add a product", "create product", "add item", "new item")):
+        name_match = re.search(
+            r"(?:add(?: a)?|new|create)\s+(?:product|item)\s+(?:named\s+|called\s+)?([a-z][a-z0-9 .'-]{1,40}?)(?:\s+(?:at|for|price|rs|rupees|\d)|$)",
+            normalized,
+        )
+        price_match = re.search(r"(?:at|for|price|rs)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:rs|rupees?)", normalized)
+        stock_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:kg|kilo|g|gm|l|ltr|litre|ml|packet|packets|piece|pieces|pcs|bag|bags|bottle|bottles|box|boxes|unit|units)\b", normalized)
         result["intent"] = "CREATE_PRODUCT"
-        result["missing_fields"] = ["product_details"]
-        result["clarification_question"] = "Open Inventory → Add product to enter the name, unit and prices."
+        result["product_name"] = name_match.group(1).strip().title() if name_match else None
+        if price_match:
+            val = price_match.group(1) or price_match.group(2)
+            result["selling_price_paise"] = int(rupees_to_paise(Decimal(val)))
+        if stock_match:
+            result["opening_stock"] = float(stock_match.group(1))
+            unit = _unit_after(normalized, stock_match.start(1) + len(stock_match.group(1)), 15)
+            if unit:
+                result["unit"] = unit
+        return result
+    if mentions and any(phrase in normalized for phrase in ("delete product", "remove product", "deactivate product", "remove item", "delete item")):
+        result["intent"] = "DELETE_PRODUCT"
+        result["product_name"] = mentions[0]["product"].name
+        return result
+    if mentions and any(word in normalized for word in ("update", "change", "set")) and any(word in normalized for word in ("price", "rate", "cost", "reorder")):
+        result["intent"] = "UPDATE_PRODUCT"
+        result["product_name"] = mentions[0]["product"].name
+        num = re.search(r"(?:to|at|is|=)\s*(?:rs\s*)?(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:rs|rupees?)", normalized)
+        if num:
+            val = num.group(1) or num.group(2)
+            if "cost" in normalized:
+                result["cost_price_paise"] = int(rupees_to_paise(Decimal(val)))
+            elif "reorder" in normalized:
+                result["reorder_level"] = float(val)
+            else:
+                result["selling_price_paise"] = int(rupees_to_paise(Decimal(val)))
         return result
 
     # Stock adjustment. The product name often sits between the verb and the
@@ -609,7 +789,7 @@ def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
         result["payment_method"] = payment
         result["amount_paid_paise"] = _amount_paid(normalized)
         if is_sale:
-            result["customer_name"] = _known_party(normalized, customers) or _unknown_party(normalized, "customer")
+            result["customer_name"] = _unknown_party(normalized, "customer") or _known_party(normalized, customers)
         if is_purchase:
             result["supplier_name"] = _known_party(normalized, suppliers) or _unknown_party(normalized, "supplier")
         if not items:

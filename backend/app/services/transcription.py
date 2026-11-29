@@ -63,6 +63,14 @@ async def transcribe_audio(
         "model": config.stt_model(),
         "response_format": "json",
         "temperature": "0",
+        "prompt": (
+            "VoiceLedger kirana shop voice command in English, Tamil, Tanglish, Hindi, Hinglish, or Telugu. "
+            "Always write Tamil in Tamil script (தமிழ்), Hindi in Devanagari and Telugu in Telugu script; "
+            "do not translate a Tamil, Hindi or Telugu command into English. "
+            "Keep product and customer names exactly as spoken. "
+            "Wake words: Hey VoiceLedger, Ok VoiceLedger, Namaste Dukaan, Sun Bhai, Go sleep, "
+            "ஹே வாய்ஸ்லெட்ஜர், நமஸ்தே துகான், सुन भाई, తూంగు, போதும், बंद करो, ఆపు."
+        ),
     }
     hint = LANGUAGE_HINTS.get((language or "").lower())
     if hint:

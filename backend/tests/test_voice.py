@@ -316,3 +316,35 @@ def test_transcription_rejects_empty_and_oversize_audio(client, monkeypatch):
         files={"audio": ("big.webm", b"x" * (12 * 1024 * 1024 + 1), "audio/webm")},
     )
     assert big.status_code == 413
+
+
+@pytest.mark.parametrize(("language", "hint"), [(None, None), ("ta", "ta"), ("mixed", None)])
+def test_transcription_tamil_hint_and_mixed_auto_detection(client, monkeypatch, language, hint):
+    from app.services import transcription
+
+    monkeypatch.setenv("GROQ_API_KEY", "fake-key")
+    transcript = "சர்க்கரை எவ்வளவு இருக்கு"
+
+    class MockSpeechClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, *, data, **kwargs):
+            assert data.get("language") == hint
+            assert ("language" in data) == (hint is not None)
+            return httpx.Response(200, json={"text": transcript})
+
+    monkeypatch.setattr(transcription.httpx, "AsyncClient", MockSpeechClient)
+    response = client.post(
+        "/api/v1/voice/transcribe",
+        data={"language": language} if language else {},
+        files={"audio": ("sample.ogg", b"OggS mock recording", "audio/ogg")},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == transcript

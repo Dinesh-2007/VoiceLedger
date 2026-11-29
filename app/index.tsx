@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   Modal,
   Platform,
   Pressable,
@@ -14,6 +15,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   RecordingPresets,
+  getRecordingPermissionsAsync,
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder,
@@ -37,7 +39,6 @@ import {
   X,
   Check,
   ChevronRight,
-  Sparkles,
   CircleAlert,
   Settings as SettingsIcon,
   History,
@@ -72,7 +73,19 @@ import { useTranslation } from "react-i18next";
 import i18n from "../lib/i18n";
 import { ReportSummary } from "../components/ReportSummary";
 import { RecordingWave } from "../components/RecordingWave";
+import {
+  DISPLAY_WAKE_WORDS,
+  isHelpRequest,
+  isRepeatCommand,
+  isSleepCommand,
+  parseScreenCommand,
+  parseVoiceConfirmation,
+  parseWakeWord,
+} from "../lib/wakeWord";
 import { File } from "expo-file-system";
+import { VoiceOrb, type OrbState } from "../components/VoiceOrb";
+import { BrandMark } from "../components/BrandMark";
+import * as nativeWake from "../lib/nativeWake";
 
 type Tab =
   | "Home"
@@ -91,6 +104,16 @@ const tabs: { name: Tab; icon: any }[] = [
   { name: "Khata", icon: Users },
   { name: "Reports", icon: BarChart3 },
 ];
+const ASSISTANT_SCREENS = [
+  "Home",
+  "Inventory",
+  "Khata",
+  "Reports",
+  "Expenses",
+  "Alerts",
+  "Settings",
+  "Voice",
+] as const;
 const transactionLabels: Record<string, string> = {
   SALE: "Sale",
   PURCHASE: "Purchase",
@@ -198,8 +221,22 @@ function Field({
 export default function App() {
   const router=useRouter();
   const params=useLocalSearchParams<{action?:string;party?:string;section?:string}>();
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(audioRecorder, 500);
+  const audioRecorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    isMeteringEnabled: true,
+  });
+  const recorderState = useAudioRecorderState(audioRecorder, 350);
+  const [wakeMode, setWakeMode] = useState(false);
+  const [wakeArmed, setWakeArmed] = useState(false);
+  const [wakeStatus, setWakeStatus] = useState("");
+  const [showManualVoice, setShowManualVoice] = useState(false);
+  const wakeActiveRef = useRef(false);
+  const wakeArmedRef = useRef(false);
+  const wakeLoopRunningRef = useRef(false);
+  const latestMeteringRef = useRef<number | undefined>(undefined);
+  const latestDraftRef = useRef<any>(null);
+  const busyRef = useRef(false);
+  const modalRef = useRef("");
   const insets = useSafeAreaInsets();
   const tab = useAppStore((state) => state.tab);
   const setTab = useAppStore((state) => state.setTab);
@@ -257,6 +294,27 @@ export default function App() {
     [expenseAmount, setExpenseAmount] = useState(""),
     [command, setCommand] = useState(""),
     [transcribing, setTranscribing] = useState(false);
+  const [assistantState, setAssistantState] = useState<OrbState>("idle");
+  const [voiceLog, setVoiceLog] = useState<
+    { role: "user" | "assistant"; text: string }[]
+  >([]);
+  const [lastReply, setLastReply] = useState("");
+  const lastReplyRef = useRef("");
+  const [liveTranscript, setLiveTranscript] = useState("");
+  const [heardAnything, setHeardAnything] = useState(false);
+  const [alwaysListen, setAlwaysListen] = useState(false);
+  const [overlayOk, setOverlayOk] = useState(true);
+  const [voiceNote, setVoiceNote] = useState("");
+  const alwaysListenRef = useRef(false);
+  const conversationUntilRef = useRef(0);
+  const manualRecordingRef = useRef(false);
+  const manualHeardRef = useRef(false);
+  const manualLastSpeechRef = useRef(0);
+  const manualStartedRef = useRef(0);
+  const assistantOpenRef = useRef(false);
+  const nativeWakeHandlerRef = useRef<(event: nativeWake.WakeEvent) => void>(
+    () => {},
+  );
   const autoStop = useRef<ReturnType<typeof setTimeout> | null>(null);
   const transcribeGuard = useRef(false);
   const qc = useQueryClient();
@@ -441,8 +499,150 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
-  const speak = (message: string) => {
-    if (spoken) Speech.speak(message, { language: "en-IN" });
+  useEffect(() => {
+    void AsyncStorage.getItem("voiceledger.alwaysListen")
+      .then((v) => {
+        if (v === "on") {
+          setAlwaysListen(true);
+          alwaysListenRef.current = true;
+        }
+      })
+      .catch(() => {});
+  }, []);
+  // Resume hands-free listening on launch, but only when the shopkeeper has
+  // already granted the microphone. This never raises a surprise permission
+  // dialog; the first run still asks from the mic button.
+  useEffect(() => {
+    if (flow !== "app") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    void (async () => {
+      try {
+        const [pref, permission] = await Promise.all([
+          AsyncStorage.getItem("voiceledger.wake"),
+          getRecordingPermissionsAsync(),
+        ]);
+        if (pref === "on" && permission.granted && !wakeActiveRef.current) {
+          timer = setTimeout(() => {
+            void startWakeMode(false);
+          }, 1400);
+        }
+      } catch {
+        // Persisted preference is best-effort only.
+      }
+    })();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow]);
+  const ttsLocale = (lang?: string) => {
+    if (lang === "ta") return "ta-IN";
+    if (lang === "hi") return "hi-IN";
+    if (lang === "te") return "te-IN";
+    return "en-IN";
+  };
+  // Android only speaks a language when its voice data is installed. Asking
+  // for a missing voice makes the engine read the text with the wrong voice,
+  // which sounds like gibberish, so the real voice list is checked first.
+  const voiceLocalesRef = useRef<{ language: string; identifier: string }[]>([]);
+  const [voiceLocales, setVoiceLocales] = useState<string[]>([]);
+  useEffect(() => {
+    void Speech.getAvailableVoicesAsync()
+      .then((voices) => {
+        const list = (voices || [])
+          .filter((v) => !!v.language)
+          .map((v) => ({
+            language: v.language.replace("_", "-").toLowerCase(),
+            identifier: v.identifier,
+          }));
+        voiceLocalesRef.current = list;
+        setVoiceLocales([...new Set(list.map((v) => v.language))]);
+      })
+      .catch(() => {});
+  }, []);
+  const hasVoiceFor = (code: string) =>
+    voiceLocalesRef.current.some((v) => v.language === code || v.language.startsWith(code.slice(0, 2) + "-"));
+  const pickVoice = (lang?: string) => {
+    const wanted = ttsLocale(lang);
+    const list = voiceLocalesRef.current;
+    if (!list.length) return { language: wanted, voice: undefined };
+    const exact = list.find((v) => v.language === wanted.toLowerCase());
+    if (exact) return { language: exact.language, voice: exact.identifier };
+    const family = list.find((v) => v.language.startsWith(wanted.slice(0, 2) + "-"));
+    if (family) return { language: family.language, voice: family.identifier };
+    const indian = list.find((v) => v.language === "en-in");
+    if (indian) return { language: "en-IN", voice: indian.identifier };
+    return { language: undefined, voice: undefined };
+  };
+  const speak = (message: string, remember = true) => {
+    if (!message) return;
+    if (remember) {
+      lastReplyRef.current = message;
+      setLastReply(message);
+    }
+    setVoiceNote("");
+    if (!spoken) {
+      setAssistantState("idle");
+      return;
+    }
+    setAssistantState("speaking");
+    const wantLang = /[\u0B80-\u0BFF]/u.test(message) ? "ta"
+      : /[\u0900-\u097F]/u.test(message) ? "hi"
+      : /[\u0C00-\u0C7F]/u.test(message) ? "te"
+      : "en";
+    const picked = pickVoice(wantLang);
+    // No voice for this language means the words would be read with a foreign
+    // voice. Keep the text on screen and stay quiet instead of speaking noise.
+    if (wantLang !== "en" && !picked.language?.toLowerCase().startsWith(wantLang)) {
+      setAssistantState("idle");
+      setVoiceNote(
+        `${ttsLocale(wantLang)} voice is not installed on this phone. The reply is shown in the text bubble.`,
+      );
+      return;
+    }
+    try {
+      Speech.speak(message, {
+        language: picked.language,
+        voice: picked.voice,
+        onDone: () => setAssistantState((prev) => (prev === "speaking" ? "idle" : prev)),
+        onStopped: () => setAssistantState((prev) => (prev === "speaking" ? "idle" : prev)),
+        onError: () => setAssistantState("error"),
+      });
+    } catch {
+      setAssistantState("idle");
+    }
+  };
+  const repeatReply = () => {
+    if (!lastReplyRef.current) {
+      speak("I haven’t replied yet. Ask me a shop question first.", false);
+      return;
+    }
+    speak(lastReplyRef.current);
+  };
+  const handleVoiceControl = (text: string, allowRepeat = true) => {
+    const wake = parseWakeWord(text);
+    const phrase = wake.matched ? wake.remainder : text;
+    const pending = latestDraftRef.current?.status;
+    if (allowRepeat && isRepeatCommand(phrase)) {
+      repeatReply();
+    } else if (
+      ["draft", "reversal_draft", "clarification"].includes(pending) &&
+      parseVoiceConfirmation(phrase) === "cancel"
+    ) {
+      latestDraftRef.current = null;
+      setDraft(null);
+      setPreview(null);
+      setClarification("");
+      setError("");
+      speak("Cancelled. Nothing was saved.");
+    } else {
+      return false;
+    }
+    setLiveTranscript(text);
+    wakeArmedRef.current = false;
+    setWakeArmed(false);
+    conversationUntilRef.current = Date.now() + 12_000;
+    return true;
   };
   // The Android permission dialog is a separate window. If it opens while the
   // voice sheet is on top it is hidden and the button looks dead, so the
@@ -501,7 +701,7 @@ export default function App() {
     try {
       const saved = await commitTransaction(p);
       setSuccessTxn({...displayTransaction(saved.transaction), stockChanges:p.stock_changes, accountChanges:p.account_changes});
-      setModal("success");
+      setModal(wakeActiveRef.current ? "" : "success");
       setDraft(null);
       replace(null);
       void refresh();
@@ -520,6 +720,156 @@ export default function App() {
     }
   };
   const confirmPayment = () => saveConfirmed(paymentPreview, setPaymentPreview);
+  const confirmReversal = async (rev: any) => {
+    if (!rev?.transaction_id || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await post(`/transactions/${rev.transaction_id}/reverse`, {
+        idempotency_key: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        reason: "Voice reversal",
+        confirmed: true,
+        expected_preview_hash: rev.preview_hash,
+      });
+      setDraft(null);
+      void refresh();
+      speak("Transaction reversed.");
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const stopWakeMode = async (announce?: string, persist = true) => {
+    wakeActiveRef.current = false;
+    wakeArmedRef.current = false;
+    conversationUntilRef.current = 0;
+    setWakeMode(false);
+    setWakeArmed(false);
+    setWakeStatus("");
+    setAssistantState((prev) => (prev === "listening" ? "idle" : prev));
+    if (persist) {
+      void AsyncStorage.setItem("voiceledger.wake", "off").catch(() => {});
+      if (alwaysListenRef.current) {
+        alwaysListenRef.current = false;
+        setAlwaysListen(false);
+        void AsyncStorage.setItem("voiceledger.alwaysListen", "off").catch(() => {});
+        void nativeWake.stopNativeWake();
+      }
+    }
+    if (recorderState.isRecording && !manualRecordingRef.current) {
+      try {
+        await audioRecorder.stop();
+        await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      } catch {}
+    }
+    if (announce) speak(announce, false);
+  };
+  const startWakeMode = async (announce = true) => {
+    if (wakeActiveRef.current) return;
+    setError("");
+    if (!health.data?.transcription_configured) {
+      fail(
+        new Error(
+          health.isError
+            ? "Can't reach the shop server. Check your connection and try again."
+            : "Voice transcription is not set up on the server yet.",
+        ),
+      );
+      return;
+    }
+    const permission = await ensureMicPermission();
+    if (!permission.granted) {
+      fail(new Error("Microphone permission was denied. Allow it in Settings."));
+      return;
+    }
+    wakeActiveRef.current = true;
+    wakeArmedRef.current = false;
+    conversationUntilRef.current = 0;
+    setWakeMode(true);
+    setWakeArmed(false);
+    setWakeStatus('Listening for "Hey VoiceLedger"…');
+    setAssistantState("listening");
+    void AsyncStorage.setItem("voiceledger.wake", "on").catch(() => {});
+    if (announce)
+      speak(
+        "Hands free mode on. Say Hey VoiceLedger anytime. Say go sleep to stop.",
+        false,
+      );
+    void runWakeLoop();
+  };
+  const toggleWakeMode = async () => {
+    setError("");
+    if (wakeActiveRef.current) {
+      await stopWakeMode("Going to sleep. Tap the microphone to wake me up.");
+      return;
+    }
+    await startWakeMode();
+  };
+  // After a one-off command, quietly return to hands-free listening when the
+  // shopkeeper asked for it. The short delay lets TTS finish first.
+  const resumeForegroundListening = () => {
+    if (!alwaysListenRef.current) return;
+    setTimeout(() => {
+      if (!wakeActiveRef.current && !busyRef.current) {
+        void startWakeMode(false);
+      }
+    }, 1400);
+  };
+  const startBackgroundListening = async (): Promise<boolean> => {
+    if (!nativeWake.nativeWakeSupported) return false;
+    const permission = await ensureMicPermission();
+    if (!permission.granted) return false;
+    await nativeWake.ensureNotificationPermission();
+    return nativeWake.startNativeWake();
+  };
+  const toggleAlwaysListen = async () => {
+    const next = !alwaysListen;
+    setError("");
+    setAlwaysListen(next);
+    alwaysListenRef.current = next;
+    void AsyncStorage.setItem(
+      "voiceledger.alwaysListen",
+      next ? "on" : "off",
+    ).catch(() => {});
+    if (!next) {
+      await nativeWake.stopNativeWake();
+      if (wakeActiveRef.current) await stopWakeMode(undefined, false);
+      return;
+    }
+    if (!nativeWake.nativeWakeSupported) {
+      setAlwaysListen(false);
+      alwaysListenRef.current = false;
+      setError(
+        "Screen-off listening needs the VoiceLedger Android build. In Expo Go, keep the app open to use the wake word.",
+      );
+      return;
+    }
+    const started = await startBackgroundListening();
+    if (!started) {
+      setAlwaysListen(false);
+      alwaysListenRef.current = false;
+      setError(
+        "Could not start the background listener. Check microphone and notification permissions.",
+      );
+      return;
+    }
+    // The native service waits paused while the app is open so the two
+    // listeners never fight over the microphone.
+    if (!wakeActiveRef.current) void startWakeMode(false);
+  };
+  useEffect(() => {
+    if (!alwaysListen || !nativeWake.nativeWakeSupported) return;
+    void startBackgroundListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [alwaysListen]);
+  useEffect(() => {
+    if (!nativeWake.nativeWakeSupported) return;
+    void nativeWake
+      .canDrawOverlays()
+      .then((ok) => setOverlayOk(ok))
+      .catch(() => {});
+  }, [alwaysListen]);
   const startRecording = async () => {
     setError("");
     setBusy(true);
@@ -542,12 +892,20 @@ export default function App() {
       });
       await audioRecorder.prepareToRecordAsync();
       audioRecorder.record({ forDuration: 60 });
+      manualRecordingRef.current = true;
+      manualHeardRef.current = false;
+      manualStartedRef.current = Date.now();
+      manualLastSpeechRef.current = 0;
+      setHeardAnything(false);
+      setLiveTranscript("");
+      setAssistantState("listening");
       // The recorder stops itself at 60s. The polled state can flip to false
       // before a poll lands in the last half second, so a timer is the
       // backstop that guarantees the recording is always transcribed.
       if (autoStop.current) clearTimeout(autoStop.current);
       autoStop.current = setTimeout(() => { void stopAndTranscribe(); }, 60_000);
     } catch (e) {
+      manualRecordingRef.current = false;
       fail(e);
     } finally {
       setBusy(false);
@@ -556,12 +914,14 @@ export default function App() {
   const stopAndTranscribe = async () => {
     if (transcribeGuard.current) return;
     transcribeGuard.current = true;
+    manualRecordingRef.current = false;
     if (autoStop.current) {
       clearTimeout(autoStop.current);
       autoStop.current = null;
     }
     setBusy(true);
     setTranscribing(true);
+    setAssistantState("thinking");
     setError("");
     try {
       if (recorderState.isRecording) await audioRecorder.stop();
@@ -575,28 +935,58 @@ export default function App() {
         );
       const uri=audioRecorder.uri;
       let text:string;
-      try {text=await transcribeAudio(uri,languageCodes[language]);}
+      try {text=await transcribeAudio(uri);}
       finally {releaseAudio(uri);}
       setModal("");
       setTab("Voice");
+      setLiveTranscript(text);
+      if (!text.trim()) throw new Error("I did not catch that. Please say it again.");
+      if (handleVoiceControl(text)) return;
+      if (draft?.status === "draft" || draft?.status === "reversal_draft") {
+        const decision = parseVoiceConfirmation(text);
+        if (decision === "confirm") {
+          if (draft.status === "draft") {
+            await saveConfirmed(displayPreview(draft.preview), setPreview);
+          } else {
+            await confirmReversal(draft.reversal_preview);
+          }
+          return;
+        }
+      }
       if (draft?.status === "clarification") {
-        setClarification(text);
+        const wake = parseWakeWord(text);
+        setWakeStatus(`Heard: "${text}"`);
+        receiveIntent(
+          await post("/voice/clarify", {
+            intent: draft.intent,
+            answer: wake.matched && wake.remainder ? wake.remainder : text.trim(),
+            field: draft.missing_fields[0],
+          }),
+        );
+        setWakeStatus(wakeActiveRef.current ? 'Listening for "Hey VoiceLedger"…' : "");
         return;
       }
-      setCommand(text);
+
+      const wake = parseWakeWord(text);
+      const effectiveText = wake.matched && wake.remainder ? wake.remainder : text;
+      setCommand(effectiveText);
       // Voice-first: the spoken command is understood straight away, and the
       // transcript stays in the box so the shopkeeper can correct it.
-      await understand(text);
+      await understand(effectiveText);
     } catch (e) {
+      setAssistantState("error");
       fail(e);
     } finally {
       setBusy(false);
       setTranscribing(false);
       transcribeGuard.current = false;
+      resumeForegroundListening();
     }
   };
   const cancelRecording = async () => {
     if (busy) return;
+    manualRecordingRef.current = false;
+    setAssistantState((prev) => (prev === "listening" ? "idle" : prev));
     if (autoStop.current) {
       clearTimeout(autoStop.current);
       autoStop.current = null;
@@ -614,7 +1004,244 @@ export default function App() {
   useEffect(()=>{
     if(modal==="voice" && !busy && recorderState.isRecording && recorderState.durationMillis>=59_500)
       void stopAndTranscribe();
-  },[modal,busy,recorderState.isRecording,recorderState.durationMillis]);  const addCartItem = () => {
+  },[modal,busy,recorderState.isRecording,recorderState.durationMillis]);
+  // Siri-style end-of-speech detection for the big orb. When the phone reports
+  // metering, stop shortly after the shopkeeper finishes talking instead of
+  // making them tap again.
+  useEffect(() => {
+    if (!manualRecordingRef.current || !recorderState.isRecording) return;
+    const level = recorderState.metering;
+    if (typeof level === "number" && level > -159) {
+      if (level > -52) {
+        manualHeardRef.current = true;
+        manualLastSpeechRef.current = Date.now();
+        if (!heardAnything) setHeardAnything(true);
+      } else if (
+        manualHeardRef.current &&
+        Date.now() - manualLastSpeechRef.current >= 1400
+      ) {
+        void stopAndTranscribe();
+      }
+    }
+    if (Date.now() - manualStartedRef.current >= 20000) {
+      void stopAndTranscribe();
+    }
+  }, [recorderState.metering, recorderState.isRecording, heardAnything]);
+  useEffect(() => {
+    latestMeteringRef.current = recorderState.metering;
+  }, [recorderState.metering]);
+  useEffect(() => {
+    latestDraftRef.current = draft;
+  }, [draft]);
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+  useEffect(() => {
+    modalRef.current = modal;
+  }, [modal]);
+
+  const sleepMs = (ms: number) => new Promise((res) => setTimeout(res, ms));
+
+  const runWakeLoop = async () => {
+    if (wakeLoopRunningRef.current) return;
+    wakeLoopRunningRef.current = true;
+    try {
+      while (wakeActiveRef.current) {
+        // Wait while TTS is speaking so the mic never hears its own voice.
+        while (wakeActiveRef.current && (await Speech.isSpeakingAsync())) {
+          await sleepMs(180);
+        }
+        // Wait while a manual recording, modal, or request is using the mic.
+        while (
+          wakeActiveRef.current &&
+          (manualRecordingRef.current || modalRef.current === "voice" || busyRef.current)
+        ) {
+          await sleepMs(220);
+        }
+        if (!wakeActiveRef.current) break;
+        setAssistantState("listening");
+
+        let hadSpeech = false;
+        let sawMetering = false;
+        try {
+          await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+          await audioRecorder.prepareToRecordAsync();
+          audioRecorder.record();
+          const startedAt = Date.now();
+          let lastSpeechAt = 0;
+
+          while (
+            wakeActiveRef.current &&
+            !manualRecordingRef.current &&
+            modalRef.current !== "voice"
+          ) {
+            await sleepMs(180);
+            const level = latestMeteringRef.current;
+            if (typeof level === "number" && level > -159) {
+              sawMetering = true;
+              if (level > -52) {
+                hadSpeech = true;
+                lastSpeechAt = Date.now();
+              } else if (hadSpeech && Date.now() - lastSpeechAt >= 900) {
+                break;
+              }
+            }
+            const elapsed = Date.now() - startedAt;
+            if (elapsed >= (hadSpeech ? 10_000 : 4500)) {
+              break;
+            }
+          }
+
+          await audioRecorder.stop();
+          await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+          const uri = audioRecorder.uri;
+          if (!uri) continue;
+
+          const inConversation = Date.now() < conversationUntilRef.current;
+          // If the device does not report metering, always transcribe the chunk.
+          const shouldTranscribe =
+            !sawMetering || hadSpeech || wakeArmedRef.current || inConversation;
+          if (!shouldTranscribe) {
+            releaseAudio(uri);
+            continue;
+          }
+
+          setAssistantState("thinking");
+          setWakeStatus(
+            wakeArmedRef.current || inConversation ? "Understanding…" : "Listening…",
+          );
+          let text = "";
+          try {
+            text = await transcribeAudio(uri);
+          } finally {
+            releaseAudio(uri);
+          }
+          if (!wakeActiveRef.current) break;
+          const trimmed = text.trim();
+          if (!trimmed) {
+            setAssistantState("listening");
+            setWakeStatus(
+              wakeArmedRef.current || inConversation
+                ? "Speak your command…"
+                : 'Listening for "Hey VoiceLedger"…',
+            );
+            continue;
+          }
+          setLiveTranscript(trimmed);
+
+          if (isSleepCommand(trimmed)) {
+            await stopWakeMode(
+              "Going to sleep. Tap the mic or say Hey VoiceLedger to wake me.",
+            );
+            break;
+          }
+
+          if (handleVoiceControl(trimmed, inConversation || wakeArmedRef.current || parseWakeWord(trimmed).matched)) {
+            setWakeStatus('Listening for "Hey VoiceLedger"…');
+            continue;
+          }
+          const activeDraft = latestDraftRef.current;
+          if (
+            activeDraft?.status === "draft" ||
+            activeDraft?.status === "reversal_draft"
+          ) {
+            const decision = parseVoiceConfirmation(trimmed);
+            if (decision === "confirm") {
+              wakeArmedRef.current = false;
+              setWakeArmed(false);
+              if (activeDraft.status === "draft") {
+                await saveConfirmed(displayPreview(activeDraft.preview), setPreview);
+              } else {
+                await confirmReversal(activeDraft.reversal_preview);
+              }
+              conversationUntilRef.current = Date.now() + 12_000;
+              setWakeStatus('Listening for "Hey VoiceLedger"…');
+              continue;
+            }
+          }
+
+          if (activeDraft?.status === "clarification") {
+            const wake = parseWakeWord(trimmed);
+            setWakeStatus(`Heard: "${trimmed}"`);
+            const res = await post("/voice/clarify", {
+              intent: activeDraft.intent,
+              answer: wake.matched && wake.remainder ? wake.remainder : trimmed,
+              field: activeDraft.missing_fields[0],
+            });
+            receiveIntent(res);
+            continue;
+          }
+
+          const wake = parseWakeWord(trimmed);
+          const screen = parseScreenCommand(trimmed);
+          if (wake.matched) {
+            if (wake.remainder) {
+              wakeArmedRef.current = false;
+              setWakeArmed(false);
+              setWakeStatus(`Heard: "${wake.remainder}"`);
+              setCommand(wake.remainder);
+              await understand(wake.remainder);
+            } else {
+              wakeArmedRef.current = true;
+              setWakeArmed(true);
+              conversationUntilRef.current = Date.now() + 12_000;
+              setWakeStatus("Wake word heard! Speak your command…");
+              speak("Yes, listening.", false);
+            }
+          } else if (wakeArmedRef.current || inConversation) {
+            wakeArmedRef.current = false;
+            setWakeArmed(false);
+            setWakeStatus(`Heard: "${trimmed}"`);
+            setCommand(trimmed);
+            await understand(trimmed);
+          } else if (screen) {
+            // A short "open reports" still works when the model is unavailable.
+            setTab(screen as Tab);
+            speak(`Opening ${screen}.`);
+          } else {
+            setWakeStatus('Listening for "Hey VoiceLedger"…');
+          }
+          if (wakeActiveRef.current) {
+            setWakeStatus('Listening for "Hey VoiceLedger"…');
+          }
+        } catch {
+          // Never stop hands-free mode on a transient error; keep listening.
+          try {
+            await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+          } catch {}
+          setAssistantState("listening");
+          setWakeStatus('Listening for "Hey VoiceLedger"…');
+          await sleepMs(400);
+        }
+      }
+    } finally {
+      wakeLoopRunningRef.current = false;
+    }
+  };
+  // Hand the microphone to the native service when the app leaves the screen,
+  // and take it back when the shopkeeper returns. The service stays alive in
+  // between, so Android never has to start a foreground service from the
+  // background.
+  useEffect(() => {
+    if (!nativeWake.nativeWakeSupported) return;
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "background") {
+        if (!alwaysListenRef.current) return;
+        void stopWakeMode(undefined, false);
+        setTimeout(() => {
+          if (AppState.currentState === "background" && alwaysListenRef.current) {
+            void nativeWake.resumeNativeWake();
+          }
+        }, 300);
+      } else if (next === "active") {
+        void nativeWake.pauseNativeWake();
+        resumeForegroundListening();
+      }
+    });
+    return () => subscription.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const addCartItem = () => {
     try {
       if (!selected) throw new Error("Choose a product first.");
       if (!/^\d+(\.\d{1,3})?$/.test(quantity) || !(Number(quantity) > 0))
@@ -761,31 +1388,96 @@ export default function App() {
     }
   };
   const receiveIntent = (r: any) => {
+    latestDraftRef.current = r;
     setDraft(r);
-    if (r.status === "draft")
-      speak(
-        `${r.preview.label}. ${r.preview.total_paise / 100} rupees. Review before saving.`,
-      );
-    else
-      speak(
+    if (r.customer_added || r.answer?.kind === "CREATE_CUSTOMER") void refresh();
+    let reply = "";
+    if (r.spoken_reply) {
+      reply = r.spoken_reply;
+    } else if (r.status === "draft") {
+      reply = `${r.preview.label}. ${r.preview.total_paise / 100} rupees. Say confirm or cancel.`;
+    } else {
+      reply =
         r.answer?.text ||
-          r.clarification_question ||
-          r.message ||
-          "Try another command.",
-      );
+        r.clarification_question ||
+        r.message ||
+        "Try another command.";
+    }
+    const transcript: string = r.transcript || "";
+    if (transcript) setLiveTranscript(transcript);
+    setVoiceLog((prev) => [
+      ...prev.slice(-11),
+      ...(transcript ? [{ role: "user" as const, text: transcript }] : []),
+      { role: "assistant" as const, text: reply },
+    ]);
+    setLastReply(reply);
+
+    // Voice navigation: "open reports", "show my khata", "go to inventory".
+    const target = r.navigate || r.answer?.navigate || r.answer?.data?.screen;
+    if (target && ASSISTANT_SCREENS.includes(target)) {
+      setError("");
+      setTab(target as Tab);
+    }
+
+    if (r.action === "start_listening" && !wakeActiveRef.current) {
+      void startWakeMode(false);
+    }
+    speak(reply);
+    if (r.action === "stop_listening") {
+      void stopWakeMode();
+    }
+    if (wakeActiveRef.current) {
+      wakeArmedRef.current = false;
+      setWakeArmed(false);
+      conversationUntilRef.current = Date.now() + 12_000;
+    }
   };
   const understand = async (text: string) => {
-    const result = await post("/voice/interpret", {
-      text: text.trim(),
-      language: languageCodes[language],
-    });
-    receiveIntent(result);
-    return result;
+    if (handleVoiceControl(text)) return;
+    setAssistantState("thinking");
+    setLiveTranscript(text);
+    try {
+      const result = await post("/voice/interpret", {
+        text: text.trim(),
+      });
+      receiveIntent(result);
+      return result;
+    } catch (e) {
+      setAssistantState("error");
+      throw e;
+    }
   };
+  // A wake event from the Android foreground service. The service already
+  // paused itself, so the app can safely take the microphone.
+  nativeWakeHandlerRef.current = (event) => {
+    setTab("Voice");
+    void nativeWake.pauseNativeWake();
+    const transcript = (event.transcript || "").trim();
+    if (transcript) {
+      setCommand(transcript);
+      setLiveTranscript(transcript);
+      setBusy(true);
+      void understand(transcript)
+        .catch(fail)
+        .finally(() => {
+          setBusy(false);
+          resumeForegroundListening();
+        });
+    } else {
+      void startRecording();
+    }
+  };
+  useEffect(() => {
+    if (!nativeWake.nativeWakeSupported) return;
+    const timer = setInterval(async () => {
+      const event = await nativeWake.consumeNativeWakeEvent();
+      if (event) nativeWakeHandlerRef.current(event);
+    }, 900);
+    return () => clearInterval(timer);
+  }, []);
   const runCommand = async () => {
     setBusy(true);
     setError("");
-    setDraft(null);
     try {
       await understand(command);
     } catch (e) {
@@ -794,14 +1486,15 @@ export default function App() {
       setBusy(false);
     }
   };
-  const submitClarification = async () => {
+  const submitClarification = async (answer = clarification) => {
+    if (handleVoiceControl(answer)) return;
     setBusy(true);
     setError("");
     try {
       receiveIntent(
         await post("/voice/clarify", {
           intent: draft.intent,
-          answer: clarification.trim(),
+          answer: answer.trim(),
           field: draft.missing_fields[0],
         }),
       );
@@ -890,7 +1583,7 @@ export default function App() {
     <View style={s.topbar}>
       <View style={s.brand}>
         <View style={s.logo}>
-          <Sparkles size={16} color="white" />
+          <BrandMark size={20} />
         </View>
         <Text numberOfLines={1} style={s.brandName}>VoiceLedger</Text>
       </View>
@@ -1386,6 +2079,90 @@ export default function App() {
             setSpoken(!spoken);void AsyncStorage.setItem("voiceledger.spoken",spoken?"off":"on").catch(fail);
             if(spoken) void Speech.stop();
           }}/>
+          {Platform.OS !== "web" ? (
+            <View style={card({ marginTop: 12 })}>
+              <Text style={s.rowTitle}>Spoken reply languages on this phone</Text>
+              <Text style={s.rowSub}>
+                {voiceLocales.length === 0
+                  ? "Checking the phone's text-to-speech voices…"
+                  : (["en-in", "ta-in", "hi-in", "te-in"] as const)
+                      .map((code) => {
+                        const label =
+                          code === "en-in" ? "English"
+                          : code === "ta-in" ? "Tamil"
+                          : code === "hi-in" ? "Hindi"
+                          : "Telugu";
+                        return `${hasVoiceFor(code) ? "✓" : "✗"} ${label}`;
+                      })
+                      .join("   ")}
+              </Text>
+              <Text style={[s.rowSub, { marginTop: 4 }]}>
+                {voiceLocales.length === 0
+                  ? " "
+                  : (["ta-in", "hi-in", "te-in"] as const).every((c) => hasVoiceFor(c))
+                    ? "Voice replies work in every supported language."
+                    : "A ✗ language still works by voice — the reply is written on screen instead of spoken. Install that voice in Android Settings → Text-to-speech to hear it."}
+              </Text>
+            </View>
+          ) : null}
+          <View style={card({ marginTop: 12 })}>
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityState={{ checked: alwaysListen }}
+              onPress={() => {
+                void toggleAlwaysListen();
+              }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 12 }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={s.rowTitle}>Always listen (screen off)</Text>
+                <Text style={s.rowSub}>
+                  {nativeWake.nativeWakeSupported
+                    ? alwaysListen
+                      ? "On · say Hey VoiceLedger even when the phone is locked"
+                      : "Off · turn on the Android background listener"
+                    : "Needs the VoiceLedger Android build. Expo Go can only listen while the app is open."}
+                </Text>
+                {nativeWake.nativeWakeSupported ? (
+                  <Text style={[s.rowSub, { marginTop: 4 }]}>
+                    On Xiaomi / POCO, allow Autostart and set Battery saver to
+                    No restrictions.
+                  </Text>
+                ) : null}
+                {nativeWake.nativeWakeSupported && !overlayOk ? (
+                  <Pressable
+                    onPress={() => {
+                      void nativeWake.openOverlaySettings().then(() => {
+                        setTimeout(() => {
+                          void nativeWake
+                            .canDrawOverlays()
+                            .then((ok) => setOverlayOk(ok))
+                            .catch(() => {});
+                        }, 1200);
+                      });
+                    }}
+                    style={{ marginTop: 6 }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "700",
+                        color: purple,
+                      }}
+                    >
+                      Allow display over other apps so the app opens on the lock
+                      screen →
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={[s.pill, alwaysListen && s.pillActive]}>
+                <Text style={[s.pillText, alwaysListen && { color: purple }]}>
+                  {alwaysListen ? "On" : "Off"}
+                </Text>
+              </View>
+            </Pressable>
+          </View>
           <Button title="Export transactions (CSV)" secondary onPress={()=>{
             const url=`${API_BASE}/export/transactions`;
             if(Platform.OS==="web") window.location.assign(url);
@@ -1449,7 +2226,8 @@ export default function App() {
               )}
             </View>
           </View>
-          <Text style={[s.sectionTitle, { marginTop: 20 }]}>Language</Text>
+          <Text style={[s.sectionTitle, { marginTop: 20 }]}>Display language</Text>
+          <Text style={s.rowSub}>Voice commands detect the spoken language automatically.</Text>
           <View style={s.languageChoices}>
             {(["English", "Hindi", "Tamil", "Telugu", "Mixed"] as const).map(
               (item) => (
@@ -1536,68 +2314,318 @@ export default function App() {
           </View>
         </>
       );
+    const orbState: OrbState = recorderState.isRecording
+      ? "listening"
+      : busy || transcribing
+        ? "thinking"
+        : assistantState === "speaking"
+          ? "speaking"
+          : assistantState === "error"
+            ? "error"
+            : wakeMode
+              ? "listening"
+              : "idle";
+    const orbLevel =
+      typeof recorderState.metering === "number" ? recorderState.metering : -60;
+    const statusText = recorderState.isRecording
+      ? heardAnything
+        ? "Listening… speak now"
+        : "Listening…"
+      : busy || transcribing
+        ? "Understanding…"
+        : assistantState === "speaking"
+          ? "Speaking…"
+          : wakeMode
+            ? wakeArmed
+              ? "Listening to your command"
+              : wakeStatus || 'Say "Hey VoiceLedger"…'
+            : lastReply
+              ? "Tap the orb to talk again"
+              : "Tap the orb and speak";
+    const hintText =
+      draft?.status === "draft" || draft?.status === "reversal_draft"
+        ? 'Say "Confirm" to save or "Cancel" to discard'
+        : draft?.status === "clarification"
+          ? 'Say the missing detail, "Repeat that", or "Cancel"'
+        : wakeMode
+          ? 'Say "Hey VoiceLedger" then your command · Say "Go sleep" to stop'
+          : 'Try "Sold 2 kg sugar to Ramesh on credit" or "Open reports"';
+    const runSuggestion = (text: string) => {
+      setError("");
+      setCommand(text);
+      setTab("Voice");
+      void understand(text);
+    };
     return (
       <>
-        {heading("Voice command", "Say it or type it in your language")}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open microphone"
-          accessibilityState={{ disabled: busy }}
-          disabled={busy}
-          onPress={() => { setError(""); void openVoiceRecorder(); }}
-          style={[s.micLarge, busy && { opacity: 0.6 }]}
-        >
-          <Mic color="white" size={30} />
-        </Pressable>
-        {busy && <Text style={s.rowSub}>Opening the microphone…</Text>}
+        <View style={s.assistantHero}>
+          <View style={s.assistantTopRow}>
+            <View style={s.assistantLabelRow}>
+              <View
+                style={[
+                  s.assistantDot,
+                  {
+                    backgroundColor: wakeMode
+                      ? "#4ADE80"
+                      : recorderState.isRecording
+                        ? "#22D3EE"
+                        : "#A78BFA",
+                  },
+                ]}
+              />
+              <Text style={s.assistantLabel}>VOICE ASSISTANT</Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={wakeMode ? "Turn hands-free off" : "Turn hands-free on"}
+              onPress={() => {
+                setError("");
+                void toggleWakeMode();
+              }}
+              style={[
+                s.assistantModePill,
+                wakeMode ? s.assistantModePillOn : s.assistantModePillOff,
+              ]}
+            >
+              <Text
+                style={[
+                  s.assistantModePillText,
+                  { color: wakeMode ? "#052E16" : "#E0E7FF" },
+                ]}
+              >
+                {wakeMode ? "Hands-free ON" : "Hands-free OFF"}
+              </Text>
+            </Pressable>
+          </View>
+
+          <View style={s.orbStage}>
+            <VoiceOrb
+              state={orbState}
+              level={orbLevel}
+              size={188}
+              disabled={busy && !recorderState.isRecording}
+              onPress={() => {
+                setError("");
+                if (recorderState.isRecording) {
+                  void stopAndTranscribe();
+                } else if (busy || transcribing) {
+                  return;
+                } else if (wakeMode) {
+                  void stopWakeMode("Hands free off.");
+                } else {
+                  void startRecording();
+                }
+              }}
+            />
+          </View>
+
+          <Text style={s.assistantStatus}>{statusText}</Text>
+          <Text style={s.assistantHint}>{hintText}</Text>
+
+          {recorderState.isRecording ? (
+            <View style={{ marginTop: 8 }}>
+              <RecordingWave recording={recorderState.isRecording} />
+            </View>
+          ) : null}
+
+          <View style={s.wakePills}>
+            {DISPLAY_WAKE_WORDS.slice(0, 4).map((w) => (
+              <View key={w} style={s.wakePill}>
+                <Text style={s.wakePillText}>{w}</Text>
+              </View>
+            ))}
+          </View>
+          <Text
+            style={[
+              s.screenOffNote,
+              { color: alwaysListen ? "#86EFAC" : "#818CF8" },
+            ]}
+          >
+            {nativeWake.nativeWakeSupported
+              ? alwaysListen
+                ? "● Screen-off listening is on"
+                : "○ Screen-off listening is off (Settings)"
+              : "○ Screen-off listening needs the Android build"}
+          </Text>
+          {voiceNote ? <Text style={s.voiceNote}>{voiceNote}</Text> : null}
+
+          <View style={s.assistantActions}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setError("");
+                if (recorderState.isRecording) void stopAndTranscribe();
+                else void startRecording();
+              }}
+              disabled={busy || transcribing}
+              style={[s.assistantAction, s.assistantActionPrimary]}
+            >
+              <Mic color="#FFFFFF" size={16} />
+              <Text style={s.assistantActionPrimaryText}>
+                {recorderState.isRecording ? "Stop & send" : "Tap to talk"}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setShowManualVoice((v) => !v)}
+              style={[s.assistantAction, s.assistantActionSecondary]}
+            >
+              <Text style={s.assistantActionSecondaryText}>
+                {showManualVoice ? "Hide keyboard" : "Type instead"}
+              </Text>
+            </Pressable>
+            {lastReply ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={busy || recorderState.isRecording || assistantState === "speaking"}
+                onPress={repeatReply}
+                style={[s.assistantAction, s.assistantActionSecondary]}
+              >
+                <Text style={s.assistantActionSecondaryText}>Repeat reply</Text>
+              </Pressable>
+            ) : null}
+            {wakeMode ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setError("");
+                  void stopWakeMode("Going to sleep.");
+                }}
+                style={[s.assistantAction, s.assistantActionSecondary]}
+              >
+                <Text style={s.assistantActionSecondaryText}>Go sleep</Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {voiceLog.length > 0 ? (
+            <View style={s.conversation}>
+              {voiceLog.slice(-6).map((entry, index) => (
+                <View
+                  key={`${entry.role}-${index}`}
+                  style={[
+                    s.bubble,
+                    entry.role === "user" ? s.bubbleUser : s.bubbleAssistant,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      s.bubbleText,
+                      entry.role === "user" ? s.bubbleUserText : s.bubbleAssistantText,
+                    ]}
+                  >
+                    {entry.text}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </View>
+
         {!health.data?.transcription_configured && (
-          <Text style={s.rowSub}>
+          <Text style={[s.rowSub, { marginTop: 10 }]}>
             {health.isError
-              ? "Can't reach the shop server. You can type a command below."
-              : "Voice transcription is not set up on the server yet. You can type a command below."}
+              ? "Can't reach the shop server. Check your connection."
+              : "Voice transcription is not set up on the server yet."}
           </Text>
         )}
-        {!!error && <Text accessibilityRole="alert" style={s.errorText}>{error}</Text>}
-        <Text style={s.voicePrompt}>Tell VoiceLedger what happened</Text>
-        <Text style={s.rowSub}>Try “Sold 2 kg sugar to Ramesh on credit”</Text>
-        <Field
-          label="Your command"
-          value={command}
-          onChange={setCommand}
-          placeholder="Type a shop command..."
-        />
-        <Button
-          title={busy ? "Understanding…" : "Understand command"}
-          onPress={runCommand}
-          disabled={busy || !command.trim()}
-        />
+        {!!error && <Text accessibilityRole="alert" style={[s.errorText, { marginTop: 10 }]}>{error}</Text>}
+
         {draft ? (
-          <View style={[s.notice, { marginTop: 18 }]}>
-            <Text style={s.noticeTitle}>{draft.status === "draft" ? "Review the draft" : draft.status === "answer" ? "Shop answer" : "More information needed"}</Text>
-            <Text style={s.rowSub}>{draft.transcript}</Text>
-            <Text style={s.rowSub}>{draft.provider === "groq" ? "Groq interpretation" : draft.provider === "local" ? "Local text parser" : "Clarification"}</Text>
-            <Text style={[s.rowSub, { marginVertical: 8 }]}>
+          <View style={[s.notice, { marginTop: 14 }]}>
+            <Text style={s.noticeTitle}>
+              {draft.status === "draft"
+                ? 'Say "Confirm" or "Cancel"'
+                : draft.status === "reversal_draft"
+                  ? 'Confirm reversal ("Confirm" / "Cancel")'
+                  : draft.status === "answer"
+                    ? "Shop answer"
+                    : "Speak your answer"}
+            </Text>
+            {!!draft.transcript && (
+              <Text style={[s.rowSub, { fontStyle: "italic" }]}>“{draft.transcript}”</Text>
+            )}
+            <Text style={{ fontSize: 16, fontWeight: "600", color: "#111827", marginVertical: 8 }}>
               {draft.answer?.text || draft.clarification_question || draft.message}
             </Text>
-            {draft.status === "draft" && <Button title="Review transaction" onPress={() => {setError("");setPreview(displayPreview(draft.preview));setModal("review")}} />}
-            {draft.status === "clarification" && <>
-              {draft.intent?.items?.map((item: any,index: number) => <Text key={index} style={s.previewLine}>{item.quantity ?? "?"} {item.unit} {item.product_name}</Text>)}
-              <Field label="Your answer" value={clarification} onChange={setClarification}/>
-              <Button title="Submit answer" onPress={submitClarification} disabled={busy || !clarification.trim()}/>
-            </>}
+            {draft.status === "draft" && (
+              <Button
+                title="Review & confirm"
+                onPress={() => {
+                  setError("");
+                  setPreview(displayPreview(draft.preview));
+                  setModal("review");
+                }}
+              />
+            )}
+            {draft.status === "reversal_draft" && (
+              <Button
+                title="Confirm reversal"
+                onPress={() => {
+                  void confirmReversal(draft.reversal_preview);
+                }}
+                disabled={busy}
+              />
+            )}
+            {draft.status === "clarification" && showManualVoice && (
+              <>
+                {draft.intent?.items?.map((item: any, index: number) => (
+                  <Text key={index} style={s.previewLine}>
+                    {item.quantity ?? "?"} {item.unit} {item.product_name}
+                  </Text>
+                ))}
+                <Field label="Your answer" value={clarification} onChange={setClarification} />
+                <Button
+                  title="Submit answer"
+                  onPress={() => void submitClarification()}
+                  disabled={busy || !clarification.trim()}
+                />
+              </>
+            )}
+            {draft.status === "clarification" && (
+              <>
+                {draft.new_customer_name && (
+                  <Button
+                    title={`Add ${draft.new_customer_name} to Khata`}
+                    disabled={busy}
+                    onPress={() => void submitClarification(`Add customer ${draft.new_customer_name}`)}
+                  />
+                )}
+                <Button title="Cancel command" secondary disabled={busy} onPress={() => handleVoiceControl("cancel")} />
+              </>
+            )}
           </View>
         ) : null}
-        <Text style={s.sectionTitle}>Quick suggestions</Text>
-        {[
-          "How much sugar is in stock?",
-          "Sold 2 kg sugar to Ramesh on credit",
-          "Bought 20 kg rice",
-        ].map((x) => (
-          <Pressable key={x} style={s.suggestion} onPress={() => setCommand(x)}>
-            <Text style={s.rowSub}>{x}</Text>
-            <ChevronRight color="#9CA3AF" size={17} />
-          </Pressable>
-        ))}
+
+        {showManualVoice && (
+          <View style={[card({ marginTop: 14 })]}>
+            <Field
+              label="Type a shop command"
+              value={command}
+              onChange={setCommand}
+              placeholder="Sold 2 kg sugar to Ramesh on credit..."
+            />
+            <Button
+              title={busy ? "Understanding…" : "Understand command"}
+              onPress={runCommand}
+              disabled={busy || !command.trim()}
+            />
+            <Text style={[s.sectionTitle, { marginTop: 14 }]}>Quick examples</Text>
+            {[
+              "How much sugar is in stock?",
+              "Sold 2 kg sugar to Ramesh on credit",
+              "Bought 20 kg rice",
+              "Add product Maggi at 14 rupees 20 packets",
+              "Daily closing summary",
+              "Undo last transaction",
+            ].map((x) => (
+              <Pressable key={x} style={s.suggestion} onPress={() => setCommand(x)}>
+                <Text style={s.rowSub}>{x}</Text>
+                <ChevronRight color="#9CA3AF" size={17} />
+              </Pressable>
+            ))}
+          </View>
+        )}
       </>
     );
   };
@@ -1610,7 +2638,7 @@ export default function App() {
         ]}
       >
         <View style={s.logoLarge}>
-          <Sparkles color="white" size={46} />
+          <BrandMark size={55} />
         </View>
         <Text style={s.splashTitle}>VoiceLedger</Text>
         <Text style={s.splashTag}>Speak. Track. Grow.</Text>
@@ -1847,6 +2875,25 @@ export default function App() {
           {dashboard.data?.shop?.is_demo ? "Demo shop · " : ""}Data stays in this local installation
         </Text>
       </ScrollView>
+      {tab !== "Voice" && !modal ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open the voice assistant"
+          onPress={() => {
+            setError("");
+            setTab("Voice");
+            router.setParams({ section: "Voice", action: undefined, party: undefined });
+            if (!wakeActiveRef.current && !recorderState.isRecording) {
+              setTimeout(() => {
+                void startRecording();
+              }, 150);
+            }
+          }}
+          style={[s.floatingMic, { bottom: 78 + insets.bottom }]}
+        >
+          <Mic color="white" size={24} />
+        </Pressable>
+      ) : null}
       <View
         style={[
           s.bottom,
@@ -2311,7 +3358,7 @@ export default function App() {
             {error.includes("permission") && Platform.OS !== "web" && (
               <Button title="Open phone settings" secondary onPress={() => { void Linking.openSettings(); }} />
             )}
-            <Choices values={Object.keys(languageCodes)} value={language} onChange={value=>setLanguage(value as keyof typeof languageCodes)}/>
+            <Text style={s.rowSub}>Speak naturally. You can mix languages in the same command.</Text>
             <View style={s.micLarge}>
               <Mic color="white" size={30} />
             </View>
@@ -2873,5 +3920,147 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     marginVertical: 30,
+  },
+  assistantHero: {
+    backgroundColor: "#141032",
+    borderRadius: 28,
+    paddingHorizontal: 18,
+    paddingTop: 18,
+    paddingBottom: 20,
+    borderWidth: 1,
+    borderColor: "#312E81",
+    overflow: "hidden",
+  },
+  assistantTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  assistantLabelRow: { flexDirection: "row", alignItems: "center", gap: 7 },
+  assistantDot: { width: 8, height: 8, borderRadius: 4 },
+  assistantLabel: {
+    color: "#C7D2FE",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 1.2,
+  },
+  assistantModePill: {
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderWidth: 1,
+  },
+  assistantModePillOn: { backgroundColor: "#4ADE80", borderColor: "#86EFAC" },
+  assistantModePillOff: { backgroundColor: "rgba(255,255,255,0.08)", borderColor: "#4338CA" },
+  assistantModePillText: { fontSize: 11, fontWeight: "800" },
+  orbStage: { alignItems: "center", justifyContent: "center", marginTop: 10 },
+  assistantStatus: {
+    color: "#FFFFFF",
+    fontSize: 20,
+    fontWeight: "800",
+    textAlign: "center",
+    marginTop: 10,
+  },
+  assistantHint: {
+    color: "#A5B4FC",
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: "center",
+    marginTop: 6,
+    paddingHorizontal: 8,
+  },
+  wakePills: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: 6,
+    marginTop: 12,
+  },
+  wakePill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: "rgba(255,255,255,0.08)",
+    borderWidth: 1,
+    borderColor: "rgba(165,180,252,0.25)",
+  },
+  wakePillText: { color: "#C7D2FE", fontSize: 10.5, fontWeight: "700" },
+  screenOffNote: {
+    textAlign: "center",
+    fontSize: 11,
+    fontWeight: "700",
+    marginTop: 8,
+  },
+  voiceNote: {
+    textAlign: "center",
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#FCA5A5",
+    marginTop: 8,
+    paddingHorizontal: 18,
+    lineHeight: 16,
+  },
+  assistantActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: 8,
+    marginTop: 16,
+  },
+  assistantAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderWidth: 1,
+  },
+  assistantActionPrimary: { backgroundColor: "#6D28D9", borderColor: "#8B5CF6" },
+  assistantActionSecondary: {
+    backgroundColor: "rgba(255,255,255,0.08)",
+    borderColor: "rgba(199,210,254,0.3)",
+  },
+  assistantActionPrimaryText: { color: "#FFFFFF", fontSize: 12.5, fontWeight: "800" },
+  assistantActionSecondaryText: { color: "#E0E7FF", fontSize: 12.5, fontWeight: "700" },
+  conversation: { marginTop: 16, gap: 7 },
+  bubble: {
+    maxWidth: "92%",
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  bubbleUser: {
+    alignSelf: "flex-end",
+    backgroundColor: "rgba(34,211,238,0.16)",
+    borderWidth: 1,
+    borderColor: "rgba(34,211,238,0.3)",
+  },
+  bubbleAssistant: {
+    alignSelf: "flex-start",
+    backgroundColor: "rgba(255,255,255,0.08)",
+    borderWidth: 1,
+    borderColor: "rgba(199,210,254,0.18)",
+  },
+  bubbleText: { fontSize: 13, lineHeight: 19 },
+  bubbleUserText: { color: "#CFFAFE" },
+  bubbleAssistantText: { color: "#E0E7FF" },
+  floatingMic: {
+    position: "absolute",
+    right: 18,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: purple,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 3,
+    borderColor: "rgba(255,255,255,0.85)",
+    elevation: 9,
+    shadowColor: "#4C1D95",
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
   },
 });

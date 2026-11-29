@@ -1,5 +1,7 @@
 node_modules/
 .expo/
+/android/
+/modules/*/android/build/
 dist/
 test-results/
 playwright-report/
