@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import config
 from .database import SessionLocal, init_db
-from .routers import expenses, exports, parties, products, reports, shops, sync, system, transactions, voice
+from .routers import demo, expenses, exports, parties, products, reports, shops, sync, system, transactions, voice
 from .services.seed import seed_demo
 
 logging.basicConfig(level=logging.INFO)
@@ -58,6 +58,7 @@ for router in (
     voice.router,
     sync.router,
     exports.router,
+    demo.router,
 ):
     app.include_router(router, prefix=config.API_PREFIX)
 

@@ -80,12 +80,14 @@ EXPO_PUBLIC_API_URL=http://localhost:8000/api/v1 npm run web
 
 **Pixel / Android:** Put the phone and computer on the same LAN. Run `EXPO_PUBLIC_API_URL=http://<computer-lan-ip>:8000/api/v1 npm start`, then open the QR code in a compatible Expo Go build. Do not use `localhost` on the phone for a backend on the computer. For USB testing, enable USB debugging, unlock the device, accept the authorization dialog, and verify `adb devices -l`. See [Testing](docs/TESTING.md).
 
-**Browser integration tests** (writes to the selected demo shop; use an isolated Compose project):
+**Browser integration tests** (resets the demo shop before each test, so it is repeatable on a persistent volume):
 
 ```sh
 npx playwright install chromium
 VOICELEDGER_TEST_URL=http://localhost:3300 npm run test:web
 ```
+
+The same reset is available in the app: **Settings → "Reset demo data"** restores the seeded opening stock and zero balances.
 
 ## Architecture and limits
 

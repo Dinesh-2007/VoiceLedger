@@ -55,7 +55,7 @@ export function ReportSummary() {
           ['Customer dues · current',d.receivables.total_paise],['Supplier dues · current',d.payables.total_paise],['Inventory cost · current',d.inventory.inventory_value_paise],
         ] as [string,number][]).map(([label,value])=><View key={label} style={[styles.card,{flexBasis:'47%',flexGrow:1}]}><Text style={styles.text}>{label}</Text><Text style={[styles.amount,value<0&&styles.error]}>{formatINR(value/100)}</Text></View>)}
       </View>
-      <Text style={styles.text}>Estimates use recorded business data, not statutory accounting. UPI is recorded, not bank-verified.</Text>
+      <Text style={styles.text}>Estimates use recorded business data, not statutory accounting. VoiceLedger records UPI as reported and does not verify bank transfers.</Text>
       <Bars title="Sales trend · last 14 active days" rows={d.sales.daily.map((x:any)=>({label:x.date,value:x.revenue_paise}))}/>
       <Bars title="Profit trend · last 14 active days" rows={d.profit.daily.map((x:any)=>({label:x.date,value:x.net_profit_paise}))}/>
       <Bars title="Expenses by category" rows={d.expenses.by_category.map((x:any)=>({label:x.category,value:x.amount_paise}))}/>

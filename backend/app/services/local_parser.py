@@ -53,9 +53,27 @@ SCRIPT_NAME_ALIASES = {
     "குமார்": "kumar", "కుమార్": "kumar", "कुमार": "kumar",
     "மீனா": "meena", "మీనా": "meena", "मीना": "meena",
     "லக்ஷ்மி": "lakshmi", "లక్ష్మి": "lakshmi", "लक्ष्मी": "lakshmi",
-    "குமார் டிரேடர்ஸ்": "kumar traders", "కుమార్ ట్రేడర్స్": "kumar traders", "कुमार ट्रेडर्स": "kumar traders",
-    "ஆனந்த் டிஸ்ட்ரிபியூட்டர்ஸ்": "anand distributors", "ఆనంద్ డిస్ట్రిబ్యూటర్స్": "anand distributors", "आनंद डिस्ट्रीब्यूटर्स": "anand distributors",
-    "ஸ்ரீ முருகன் ஹோல்சேல்": "sri murugan wholesale", "శ్రీ మురుగన్ హోల్సేల్": "sri murugan wholesale", "श्री मुरुगन होलसेल": "sri murugan wholesale",
+    "குமார் டிரேடர்ஸிடமிருந்து": "kumar traders from",
+    "குமார் டிரேடர்ஸ் இடமிருந்து": "kumar traders from",
+    "குமார் டிரேடர்ஸுக்கு": "kumar traders",
+    "குமார் டிரேடர்ஸ": "kumar traders",
+    "குமார் டிரேடர்ஸ்": "kumar traders",
+    "కుమార్ ట్రేడర్స్ నుండి": "kumar traders from",
+    "కుమార్ ట్రేడర్స్‌కు": "kumar traders",
+    "కుమార్ ట్రేడర్స్": "kumar traders",
+    "कुमार ट्रेडर्स से": "kumar traders from",
+    "कुमार ट्रेडर्स": "kumar traders",
+    "ஆனந்த் டிஸ்ட்ரிபியூட்டர்ஸிடமிருந்து": "anand distributors from",
+    "ஆனந்த் டிஸ்ட்ரிபியூட்டர்ஸுக்கு": "anand distributors",
+    "ஆனந்த் டிஸ்ட்ரிபியூட்டர்ஸ்": "anand distributors",
+    "ఆనంద్ డిస్ట్రిబ్యూటర్స్ నుండి": "anand distributors from",
+    "ఆనంద్ డిస్ట్రిబ్యూటర్స్": "anand distributors",
+    "आनंद डिस्ट्रीब्यूटर्स से": "anand distributors from",
+    "आनंद डिस्ट्रीब्यूटर्स": "anand distributors",
+    "ஸ்ரீ முருகன் ஹோல்சேலிடமிருந்து": "sri murugan wholesale from",
+    "ஸ்ரீ முருகன் ஹோல்சேல்": "sri murugan wholesale",
+    "శ్రీ మురుగన్ హోల్సేల్": "sri murugan wholesale",
+    "श्री मुरुगन होलसेल": "sri murugan wholesale",
     "ரமேஷுக்கு": "ramesh", "రమేష్‌కు": "ramesh", "రమేష్కు": "ramesh", "रमेश को": "ramesh",
     "செல்விக்கு": "selvi", "సెల్వికి": "selvi", "सेल्वी को": "selvi",
 }
@@ -71,22 +89,47 @@ UNIT_WORDS = {
 
 EXPENSE_KEYWORDS = {
     "rent": "Rent",
+    "किराया": "Rent",
+    "வாடகை": "Rent",
+    "అద్దె": "Rent",
     "electricity": "Electricity",
     "current bill": "Electricity",
     "power bill": "Electricity",
+    "बिजली": "Electricity",
+    "மின்சார": "Electricity",
+    "కరెంట్": "Electricity",
+    "కరెంటు": "Electricity",
     "transport": "Transport",
     "auto": "Transport",
     "fuel": "Transport",
     "diesel": "Transport",
+    "petrol": "Transport",
+    "भाड़ा": "Transport",
+    "डीजल": "Transport",
+    "पेट्रोल": "Transport",
+    "ஆட்டோ": "Transport",
+    "பெட்ரோல்": "Transport",
+    "రవాణా": "Transport",
+    "పెట్రోల్": "Transport",
     "wages": "Wages",
     "salary": "Wages",
     "staff": "Wages",
+    "मजदूरी": "Wages",
+    "वेतन": "Wages",
+    "சம்பளம்": "Wages",
+    "జీతం": "Wages",
     "packaging": "Packaging",
     "covers": "Packaging",
     "maintenance": "Maintenance",
     "repair": "Maintenance",
     "expense": "Miscellaneous",
     "bill": "Miscellaneous",
+    "बिल": "Miscellaneous",
+    "खर्च": "Miscellaneous",
+    "பில்": "Miscellaneous",
+    "செலவு": "Miscellaneous",
+    "బిల్లు": "Miscellaneous",
+    "ఖర్చు": "Miscellaneous",
 }
 
 LANGUAGE_HINTS = {
@@ -189,9 +232,10 @@ def _paid_span(text: str) -> tuple[int, int] | None:
 def _price_after(text: str, start: int, end: int) -> tuple[int | None, int, int]:
     slice_ = text[start:end]
     paid = _paid_span(text)
+    currency = r"(?:rupees?|rs|ரூபாய்க்கு|ரூபாய்|रुपये|रुपए|రూపాయలకు|రూపాయలు)"
     patterns = [
         r"(?:at|for|@)\s*(?:rs\s*)?(\d+(?:\.\d+)?)",
-        r"(\d+(?:\.\d+)?)\s*(?:rupees?|rs)\s*(?:each|per)?",
+        rf"(\d+(?:\.\d+)?)\s*{currency}\s*(?:each|per|में|க்கு|కు)?",
         r"(\d+(?:\.\d+)?)\s*(?:each|per)",
     ]
     for pattern in patterns:
@@ -207,13 +251,15 @@ def _price_after(text: str, start: int, end: int) -> tuple[int | None, int, int]
 
 
 def _known_party(text: str, names: list[str]) -> str | None:
-    best: tuple[int, str] | None = None
-    for name in names:
+    best: tuple[int, int, str] | None = None
+    for name in sorted(names, key=len, reverse=True):
         pattern = re.compile(r"(?<!\w)" + re.escape(name.lower()) + r"(?!\w)", re.UNICODE)
         match = pattern.search(text)
-        if match and (best is None or match.start() < best[0]):
-            best = (match.start(), name)
-    return best[1] if best else None
+        if match:
+            candidate = (match.start(), -len(name), name)
+            if best is None or candidate < best:
+                best = candidate
+    return best[2] if best else None
 
 
 def _unknown_party(text: str, direction: str) -> str | None:
@@ -269,11 +315,17 @@ def _unknown_product_candidate(text: str) -> str | None:
 
 
 def _payment_method(text: str, default: str) -> str:
-    if any(word in text for word in ("credit", "udhaar", "udhar", "kadan", "baaki", "பாக்கி", "கடன்", "उधार", "అప్పు")):
+    if any(
+        word in text
+        for word in (
+            "credit", "udhaar", "udhar", "उधारी", "उधार", "kadan", "baaki",
+            "பாக்கி", "கடன", "கடன்", "அப்பு", "అప్పు",
+        )
+    ):
         return "credit"
-    if any(word in text for word in ("upi", "gpay", "google pay", "phonepe", "phone pe", "paytm", "online")):
+    if any(word in text for word in ("upi", "gpay", "google pay", "phonepe", "phone pe", "paytm", "online", "யுபிஐ", "यूपीआई", "యూపీఐ")):
         return "upi"
-    if any(word in text for word in ("cash", "rokkam", "பணம்", "नकद", "నగదు")):
+    if any(word in text for word in ("cash", "rokkam", "ரொக்கம்", "பணம்", "नकद", "नगद", "నగదు")):
         return "cash"
     if any(word in text for word in ("unpaid", "not paid", "balance")):
         return "unpaid"
@@ -355,11 +407,12 @@ def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
         return result
 
     # Query intents are checked before write intents.
-    if any(phrase in normalized for phrase in ("low stock", "low-stock", "out of stock", "reorder", "restock", "which items are out", "show low")):
+    if any(phrase in normalized for phrase in ("low stock", "low-stock", "out of stock", "reorder", "restock", "which items are out", "show low", "குறைந்த சரக்கு", "குறைந்த ஸ்டாக்", "ஸ்டாக் குறைவாக", "कम स्टॉक", "తక్కువ స్టాక్")):
         result["intent"] = "CHECK_LOW_STOCK"
         return result
 
-    if any(phrase in normalized for phrase in ("how much", "available", "in stock", "stock of", "do i have")) and mentions:
+    write_verbs = ("sold", "sell", "bought", "purchase", "purchased", "விற்ற", "வாங்க", "बेच", "खरीद", "अम्मा", "అమ్మ", "కొన్న")
+    if mentions and not any(w in normalized for w in write_verbs) and any(phrase in normalized for phrase in ("how much", "available", "in stock", "stock of", "do i have", "எவ்வளவு", "இருக்கு", "இருக்கிறது", "எத்தனை", "कितना", "कितनी", "कितने", "स्टॉक", "उपलब्ध", "ఎంత", "స్టాక్", "ఉంది", "ఉన్నాయి")):
         result["intent"] = "CHECK_STOCK"
         result["items"] = [{"product_name": mention["product"].name} for mention in mentions]
         return result
@@ -386,7 +439,8 @@ def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
 
     # Expense
     expense_word = any(word in normalized for word in EXPENSE_KEYWORDS)
-    if expense_word and any(word in normalized for word in ("paid", "pay", "spent", "expense", "bill")):
+    expense_verb = any(word in normalized for word in ("paid", "pay", "spent", "expense", "bill", "दिया", "दी", "खर्च", "செலவு", "பில்", "கொடுத்தேன்", "செலுத்தினேன்", "చెల్లించాను", "కట్టాను", "ఖర్చు"))
+    if expense_word and expense_verb:
         amount_match = re.search(r"(\d+(?:\.\d+)?)", normalized)
         result.update(
             {
@@ -496,10 +550,13 @@ def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
     purchase_words = ("bought", "purchase", "purchased", "added", "received stock", "stock aaya", "வாங்கின", "खरीद", "కొన్న")
     is_purchase = any(word in normalized for word in purchase_words)
     # Sale
-    sale_words = ("sold", "sell", "sale", "gave", "given", "vitt", "விற்ற", "बेच", "बेचा", "दिया", "दी", "अम्मा", "అమ్మ", "kudutha", "diya")
-    is_sale = any(word in normalized for word in sale_words)
+    sale_words = ("sold", "sell", "sale", "gave", "given", "vitt", "விற்ற", "बेच", "बेचा", "दिया", "अम्मा", "అమ్మ", "kudutha", "diya")
+    is_sale = (not is_purchase) and (
+        any(word in normalized for word in sale_words)
+        or bool(re.search(r"(?<!\w)दी(?!\w)", normalized))
+    )
     if mentions and not is_purchase and not is_sale:
-        if any(word in normalized for word in ("credit", "udhaar", "udhar", "kadan", "கடன்", "उधार", "అప్పు", "-ku", " ko ")):
+        if any(word in normalized for word in ("credit", "udhaar", "udhar", "kadan", "கடன", "கடன்", "उधार", "అప్పు", "-ku", " ko ")):
             is_sale = True
         elif "from " in normalized:
             is_purchase = True
@@ -551,7 +608,7 @@ def parse_local(text: str, db: Session, shop: Shop) -> dict[str, Any]:
         result["items"] = items
         result["payment_method"] = payment
         result["amount_paid_paise"] = _amount_paid(normalized)
-        if payment == "credit" or is_sale:
+        if is_sale:
             result["customer_name"] = _known_party(normalized, customers) or _unknown_party(normalized, "customer")
         if is_purchase:
             result["supplier_name"] = _known_party(normalized, suppliers) or _unknown_party(normalized, "supplier")

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import config
 from ..database import get_db
+from ..models import Shop
 from ..services import reports
 from ..services.common import get_shop
 
@@ -12,13 +14,14 @@ router = APIRouter(tags=["system"])
 
 
 @router.get("/health")
-def health():
+def health(db: Session = Depends(get_db)):
     return {
         "status": "ok",
         "app": "VoiceLedger",
         "ai_configured": config.is_ai_configured(),
         "transcription_configured": config.is_transcription_configured(),
         "demo_mode": config.demo_mode(),
+        "shop_configured": bool(db.scalar(select(Shop.id))),
         "timezone": str(config.timezone()),
     }
 

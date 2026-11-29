@@ -4,7 +4,7 @@
 
 - `cd backend && python -m pytest -q` runs the API on isolated temporary SQLite databases. The acceptance scenario sends the five exact commands through the keyless text fallback, previews each, confirms each, and verifies the financial and inventory outcomes. No network calls are required.
 - `npm run typecheck` and `npx expo install --check` check TypeScript and Expo SDK dependencies.
-- `npm run test:web` uses Playwright against a running Docker demo. The suite asserts whichever parser is active, so the same tests pass against a no-key build (local text parser) and a keyed build (Groq interpretation). Override `VOICELEDGER_TEST_URL` if needed. These tests write demo data; use an isolated project volume.
+- `npm run test:web` uses Playwright against a running Docker demo. The suite asserts whichever parser is active, so the same tests pass against a no-key build (local text parser) and a keyed build (Groq interpretation). Override `VOICELEDGER_TEST_URL` if needed. Each test calls `POST /api/v1/demo/reset` first, so the suite is repeatable against a persistent Docker volume instead of consuming the demo stock; the same reset is available in the app under Settings → "Reset demo data".
 
 ## Pixel 10 Pro test plan
 
@@ -19,8 +19,8 @@ Run from the repository root without `.env` or a key. Check `/`, `/api/v1/health
 
 ## Recorded QA
 
-- 59 backend tests passed, including all five acceptance commands and exact paise values.
-- Three Chromium flows passed against both builds: a small-viewport typed Tanglish credit sale and detail refresh, manual desktop-width cash sale, and a persistent offline draft round-trip.
+- 68 backend tests passed, including all five acceptance commands and exact paise values.
+- Seven Chromium flows passed against both the keyed and the no-key build: a small-viewport typed Tanglish credit sale and detail refresh, a manual desktop-width cash sale, a persistent offline draft round-trip, an inventory viewport check, a Settings-driven demo reset, the home voice card's microphone guard, and a recent-activity row with its payment method. The suite was run four times against the same Docker volume to confirm it is repeatable.
 - Live Groq through the Docker build resolved `Bought 20 kg rice from Kumar supplier` to the seeded supplier **Kumar Traders**, `Sold 2 kg sugar to Ramesh on credit` to the customer **Ramesh**, and `I paid Ramesh 50 rupees cash` to a customer payment — all three as complete drafts with no clarification.
 - No-key build confirmed: `/voice/transcribe` returns `503 STT_NOT_CONFIGURED` with an actionable message, `/voice/interpret` still returns a correct ₹98 draft from the deterministic local parser, and the app shows "Voice transcription is not set up on the server yet" instead of failing.
 - Confirmed transaction count was unchanged after replacement of the Docker API container with the same SQLite volume.
@@ -36,7 +36,7 @@ Run from the repository root without `.env` or a key. Check `/`, `/api/v1/health
 
 ## Voice defects found and fixed
 
-Six defects were found while testing voice on the emulator.
+Eight defects were found while testing voice on the emulator and in the browser.
 
 1. **The permission prompt was hidden behind the voice sheet.** The microphone permission was requested after the sheet opened, so the Android dialog rendered underneath it and the button looked dead. The permission is now requested before the sheet opens, with an "Opening the microphone…" state and an "Open phone settings" action when access is denied.
 2. **Groq silently rejected most intent calls.** `openai/gpt-oss-20b` is a reasoning model; its hidden reasoning tokens consumed the 700-token budget, so Groq answered `400 json_validate_failed` and every command quietly fell back to the local parser. The request now uses `max_tokens: 2048` and `reasoning_effort: "low"`, retries once on 429/5xx, and reports provider failures in `provider_note` instead of pretending nothing happened.
@@ -44,6 +44,8 @@ Six defects were found while testing voice on the emulator.
 4. **One error message covered three different faults.** "Groq API key not configured, or server unavailable" now distinguishes an unreachable server from a server without a key.
 5. **A missing server key blocked recording entirely.** The key is read only on the server; `.env` is git-ignored, and the no-key path is covered by the backend and Playwright suites.
 6. **The model was only shown one customer or supplier.** The prompt listed just the party already detected in the transcript, so the model invented names it could not have known — "Bought 20 kg rice from Kumar supplier" became a supplier called "Kumar Supplier" instead of the seeded "Kumar Traders", and the command dead-ended in a clarification. The complete party lists are now sent, the prompt asks for an exact listed name, and a unique first-word match ("Kumar" → "Kumar Traders") resolves a shortened name to the saved account.
+7. **The browser suite was not repeatable.** Repeated runs consumed the demo stock until the seeded Tea and Sugar reached zero and later runs failed for the wrong reason. `POST /api/v1/demo/reset` now restores the opening state, the Playwright suite resets before every test, and Settings exposes the same action for a demo.
+8. **A stale browser bundle hid the error banner.** The no-key container had been built before the shared error banner was added, so the Home voice card set the "not set up on the server yet" message in state but never rendered it, and the guard test failed against that image only. Rebuilding the stack (`docker compose up --build`) fixed it; the suite now passes on both builds.
 
 ## Still unverified
 

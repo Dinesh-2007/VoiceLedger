@@ -4,10 +4,20 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .utils.money import qty
+
+
+def _require_non_empty(value: str | None, field: str = "Name") -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError(f"{field} cannot be empty.")
+    return stripped
 
 
 TransactionType = Literal[
@@ -97,6 +107,11 @@ class ProductCreate(BaseModel):
     def normalize(cls, value: Decimal) -> Decimal:
         return qty(value)
 
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: str) -> str:
+        return _require_non_empty(value) or ""
+
 
 class ProductUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
@@ -109,6 +124,11 @@ class ProductUpdate(BaseModel):
     aliases: list[str] | None = Field(default=None, max_length=20)
     is_active: bool | None = None
 
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: str | None) -> str | None:
+        return _require_non_empty(value)
+
 
 class PartyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
@@ -117,6 +137,11 @@ class PartyCreate(BaseModel):
     notes: str | None = Field(default=None, max_length=500)
     opening_balance_paise: int = Field(default=0, ge=0)
 
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: str) -> str:
+        return _require_non_empty(value) or ""
+
 
 class PartyUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
@@ -124,6 +149,11 @@ class PartyUpdate(BaseModel):
     address: str | None = Field(default=None, max_length=300)
     notes: str | None = Field(default=None, max_length=500)
     is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: str | None) -> str | None:
+        return _require_non_empty(value)
 
 
 class ShopCreate(BaseModel):
@@ -134,6 +164,11 @@ class ShopCreate(BaseModel):
     currency: str = Field(default="INR", max_length=3)
     preferred_language: Language = "en"
 
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: str) -> str:
+        return _require_non_empty(value, "Shop name") or ""
+
 
 class ShopUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -142,6 +177,23 @@ class ShopUpdate(BaseModel):
     phone: str | None = Field(default=None, max_length=20)
     preferred_language: Language | None = None
     timezone: str | None = Field(default=None, max_length=40)
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: str | None) -> str | None:
+        return _require_non_empty(value, "Shop name")
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        try:
+            ZoneInfo(cleaned)
+        except Exception as exc:
+            raise ValueError("Enter a valid IANA timezone such as Asia/Kolkata.") from exc
+        return cleaned
 
 
 class ExpenseCreate(BaseModel):

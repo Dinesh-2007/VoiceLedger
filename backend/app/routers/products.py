@@ -11,7 +11,7 @@ from ..models import Product, ProductAlias, StockMovement
 from ..schemas import ProductCreate, ProductUpdate
 from ..services.common import audit, get_shop, product_dict
 from ..services.transaction_engine import _COMMIT_LOCK
-from ..utils.money import qty
+from ..utils.money import line_total, qty
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -102,7 +102,7 @@ def create_product(payload: ProductCreate, db: Session = Depends(get_db)):
         cost_price_paise=payload.cost_price_paise,
         selling_price_paise=payload.selling_price_paise,
         current_stock=stock,
-        inventory_cost_value_paise=int(Decimal(payload.cost_price_paise) * stock),
+        inventory_cost_value_paise=line_total(payload.cost_price_paise, stock),
         reorder_level=qty(payload.reorder_level),
         is_active=payload.is_active,
     )

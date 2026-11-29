@@ -34,6 +34,7 @@ export default function History() {
       <Input label="Maximum amount (₹)" value={max} onChangeText={D} numeric/>
       {!!error&&<Text style={styles.error}>{error}</Text>}
       <Action label="Apply filters" onPress={apply}/>
+      {!!filter && <Action label="Clear filters" secondary onPress={() => { S(''); T(''); U(''); A(''); B(''); C(''); D(''); F(''); E(''); P(0); }}/>}
     </Card>
     <Status loading={query.isLoading} error={query.error} retry={()=>void query.refetch()}/>
     {query.data?.items.length===0&&<Text style={styles.text}>No transactions match these filters.</Text>}

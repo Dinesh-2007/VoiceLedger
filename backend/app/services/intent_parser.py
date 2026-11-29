@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from .. import config
 from ..models import Customer, Product, ProductAlias, Shop, Supplier
 from ..schemas import PreviewRequest
-from ..utils.money import money, rupees_to_paise
+from ..utils.money import line_total, money, rupees_to_paise
 from . import reports
 from .common import (
     convert_quantity,
@@ -455,7 +455,7 @@ def resolve_intent(db: Session, shop: Shop, intent: dict[str, Any]) -> dict[str,
             if raw.get("unit"):
                 converted = convert_quantity(quantity_dec, raw.get("unit"), product.unit)
                 if converted is None:
-                    missing.append(f"unit:{product.name}")
+                    missing.append(f"unit:{product.name}:{raw.get('unit')}:{product.unit}")
                     continue
                 quantity_dec = converted
             price = raw.get("unit_price_paise")
@@ -475,7 +475,7 @@ def resolve_intent(db: Session, shop: Shop, intent: dict[str, Any]) -> dict[str,
                     "quantity": float(quantity_dec),
                     "unit": product.unit,
                     "unit_price_paise": int(price),
-                    "line_total_paise": int((Decimal(int(price)) * quantity_dec).quantize(Decimal("1"))),
+                    "line_total_paise": line_total(int(price), quantity_dec),
                     "price_source": "spoken" if raw.get("unit_price_paise") is not None else "saved price",
                 }
             )
@@ -516,6 +516,12 @@ def resolve_intent(db: Session, shop: Shop, intent: dict[str, Any]) -> dict[str,
         first = missing[0]
         if first.startswith("quantity:"):
             question = f"How many {first.split(':', 1)[1]} did you mean?"
+        elif first.startswith("unit:"):
+            parts = first.split(":")
+            prod_name = parts[1] if len(parts) > 1 else "this item"
+            spoken_unit = parts[2] if len(parts) > 2 else "that unit"
+            stock_unit = parts[3] if len(parts) > 3 else "stock unit"
+            question = f"{prod_name} uses {stock_unit}, not {spoken_unit}. Enter the quantity in {stock_unit}."
         elif first.startswith("price:"):
             question = f"What was the purchase price per {next((p.unit for p in db.scalars(select(Product).where(Product.name == first.split(':', 1)[1]))), 'unit')} of {first.split(':', 1)[1]}?"
         elif first.startswith("product:"):
@@ -619,7 +625,7 @@ def resolve_intent(db: Session, shop: Shop, intent: dict[str, Any]) -> dict[str,
         "intent": intent,
         "missing_fields": [],
         "clarification_question": None,
-        "message": "Review this transaction before confirming. Nothing has been saved yet.",
+        "message": "Review this transaction before confirming. VoiceLedger has not saved anything yet.",
         "resolved": resolved,
         "preview": preview,
     }
@@ -682,6 +688,18 @@ def clarify(db: Session, shop: Shop, intent: dict[str, Any], answer: str, field:
                     if item.get("quantity") is None:
                         item["quantity"] = value
                         break
+    elif target and target.startswith("unit:"):
+        parts = target.split(":")
+        prod_name = parts[1] if len(parts) > 1 else ""
+        stock_unit = parts[3] if len(parts) > 3 else None
+        if number:
+            value = float(number.group(1))
+            for item in merged.get("items", []):
+                if item.get("product_name") == prod_name or not prod_name:
+                    item["quantity"] = value
+                    if stock_unit:
+                        item["unit"] = stock_unit
+                    break
     elif target == "amount":
         if number:
             merged["amount_paise"] = int(rupees_to_paise(Decimal(number.group(1))))

@@ -58,6 +58,7 @@ export function useOutbox(onSaved: () => void) {
     if (!ready) throw new Error('Local draft storage is not available. Keep this form open and retry online.');
     await update(rows=>[...rows,{id:randomUUID(),payload,state:'DRAFT'}]);
   };
+  const remove = useCallback((id: string) => update((rows) => rows.filter((row) => row.id !== id)), [update]);
   const sync = useCallback(async (entry:Entry, confirm=false)=>{
     if(running.current.has(entry.id)) return;
     running.current.add(entry.id);
@@ -87,5 +88,5 @@ export function useOutbox(onSaved: () => void) {
       }
     });
   },[ready,sync]);
-  return {entries,enqueue,sync};
+  return {entries,enqueue,sync,remove};
 }

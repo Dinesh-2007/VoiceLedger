@@ -32,7 +32,7 @@ from ..models import (
     TransactionItem,
 )
 from ..schemas import PreviewRequest
-from ..utils.money import ZERO, line_total, qty
+from ..utils.money import ZERO, line_total, paise, qty
 from .common import (
     audit,
     convert_quantity,
@@ -170,7 +170,7 @@ def _stock_removal_value(product: Product, quantity: Decimal) -> int:
         return 0
     if quantity >= product.current_stock:
         return product.inventory_cost_value_paise
-    return int((Decimal(product.inventory_cost_value_paise) * quantity / product.current_stock).quantize(Decimal("1")))
+    return paise(Decimal(product.inventory_cost_value_paise) * quantity / product.current_stock)
 
 
 def _payment_plan(req: PreviewRequest, total: int) -> tuple[list[dict[str, Any]], int]:
@@ -992,6 +992,23 @@ def _reverse_locked(db: Session, shop: Shop, txn_id: int, idempotency_key: str, 
                         movement,
                         f"Reversal of {original.public_id}",
                     )
+                    if original.transaction_type == "PURCHASE":
+                        prev_purchase = db.scalar(
+                            select(TransactionItem)
+                            .join(Transaction, TransactionItem.transaction_id == Transaction.id)
+                            .where(
+                                TransactionItem.product_id == product.id,
+                                Transaction.shop_id == shop.id,
+                                Transaction.transaction_type == "PURCHASE",
+                                Transaction.status == "COMPLETED",
+                                Transaction.id != original.id,
+                            )
+                            .order_by(Transaction.created_at.desc(), Transaction.id.desc())
+                        )
+                        if prev_purchase is not None:
+                            product.cost_price_paise = prev_purchase.unit_cost_paise
+                        elif product.current_stock > 0:
+                            product.cost_price_paise = product.average_cost_paise
                     db.add(
                         TransactionItem(
                             transaction_id=reversal.id,

@@ -21,7 +21,7 @@ from ..models import (
     SyncRecord,
     Transaction,
 )
-from ..utils.money import money
+from ..utils.money import line_total, money
 from .common import (
     customer_balance,
     period_bounds,
@@ -133,9 +133,8 @@ def sales_report(db: Session, shop: Shop, start: date | None = None, end: date |
             row["revenue_paise"] += item.line_total_paise
             row["cogs_paise"] += item.cost_of_goods_sold_paise
             row["profit_paise"] += item.line_total_paise - item.cost_of_goods_sold_paise
-    payments = _payments_in_period(db, shop.id, start_dt, end_dt)
-    cash = sum(p.amount_paise for p in payments if p.direction == "IN" and p.method == "cash")
-    upi = sum(p.amount_paise for p in payments if p.direction == "IN" and p.method == "upi")
+    cash = sum(p.amount_paise for t in txns for p in t.payments if p.direction == "IN" and p.method == "cash")
+    upi = sum(p.amount_paise for t in txns for p in t.payments if p.direction == "IN" and p.method == "upi")
     credit = sum(t.outstanding_amount_paise for t in txns)
     return {
         "period": {"start": start_dt.date().isoformat(), "end": (end_dt - timedelta(seconds=1)).date().isoformat()},
@@ -225,7 +224,7 @@ def inventory_report(db: Session, shop: Shop) -> dict[str, Any]:
     return {
         "inventory_value_paise": sum(p.inventory_cost_value_paise for p in products),
         "retail_value_paise": sum(
-            int(Decimal(p.selling_price_paise) * Decimal(p.current_stock)) for p in products
+            line_total(p.selling_price_paise, p.current_stock) for p in products
         ),
         "product_count": len(products),
         "low_stock_count": sum(1 for p in products if p.is_low_stock),
@@ -270,9 +269,19 @@ def expenses_report(db: Session, shop: Shop, start: date | None = None, end: dat
 
 def receivables(db: Session, shop: Shop) -> dict[str, Any]:
     rows = []
-    for customer in db.scalars(select(Customer).where(Customer.shop_id == shop.id, Customer.is_active.is_(True))):
+    for customer in db.scalars(select(Customer).where(Customer.shop_id == shop.id)):
         balance = customer_balance(db, customer.id)
-        rows.append({"id": customer.id, "name": customer.name, "phone": customer.phone, "balance_paise": balance})
+        if not customer.is_active and balance == 0:
+            continue
+        rows.append(
+            {
+                "id": customer.id,
+                "name": customer.name,
+                "phone": customer.phone,
+                "balance_paise": balance,
+                "is_active": customer.is_active,
+            }
+        )
     rows.sort(key=lambda row: row["balance_paise"], reverse=True)
     return {
         "total_paise": sum(row["balance_paise"] for row in rows),
@@ -284,9 +293,19 @@ def receivables(db: Session, shop: Shop) -> dict[str, Any]:
 
 def payables(db: Session, shop: Shop) -> dict[str, Any]:
     rows = []
-    for supplier in db.scalars(select(Supplier).where(Supplier.shop_id == shop.id, Supplier.is_active.is_(True))):
+    for supplier in db.scalars(select(Supplier).where(Supplier.shop_id == shop.id)):
         balance = supplier_balance(db, supplier.id)
-        rows.append({"id": supplier.id, "name": supplier.name, "phone": supplier.phone, "balance_paise": balance})
+        if not supplier.is_active and balance == 0:
+            continue
+        rows.append(
+            {
+                "id": supplier.id,
+                "name": supplier.name,
+                "phone": supplier.phone,
+                "balance_paise": balance,
+                "is_active": supplier.is_active,
+            }
+        )
     rows.sort(key=lambda row: row["balance_paise"], reverse=True)
     return {
         "total_paise": sum(row["balance_paise"] for row in rows),

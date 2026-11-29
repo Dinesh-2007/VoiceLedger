@@ -266,40 +266,47 @@ export default function App() {
     [discount, setDiscount] = useState(""),
     [cashPart, setCashPart] = useState(""),
     [upiPart, setUpiPart] = useState("");
-  const shop = useQuery({
-    queryKey: ["shop"],
-    queryFn: () => api("/shops/current"),
-    retry: false,
-  });
   const health = useQuery({
     queryKey: ["health"],
     queryFn: () => api("/health"),
     retry: 0,
     refetchInterval: 30000,
   });
+  const shopConfigured = health.data?.shop_configured;
+  const shop = useQuery({
+    queryKey: ["shop"],
+    queryFn: () => api("/shops/current"),
+    enabled: !health.isLoading && shopConfigured !== false,
+    retry: false,
+  });
+  const dataEnabled = !!shop.data || (flow === "app" && health.isError);
   const dashboard = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => cached("dashboard",dashboardData),
+    enabled: dataEnabled,
     networkMode:"always",
   });
-  const products = useQuery({ queryKey: ["products"], queryFn: () => cached("products",listProducts),networkMode:"always" });
+  const products = useQuery({ queryKey: ["products"], queryFn: () => cached("products",listProducts), enabled: dataEnabled, networkMode:"always" });
   const customers = useQuery({
     queryKey: ["customers"],
     queryFn: () => cached("customers",()=>listParties("customers")),
+    enabled: dataEnabled,
     networkMode:"always",
   });
   const suppliers = useQuery({
     queryKey: ["suppliers"],
     queryFn: () => cached("suppliers",()=>listParties("suppliers")),
+    enabled: dataEnabled,
     networkMode:"always",
   });
   const txns = useQuery({
     queryKey: ["transactions"],
     queryFn: () => cached("transactions",async () =>
       (await api("/transactions")).items.map(displayTransaction)),
+    enabled: dataEnabled,
     networkMode:"always",
   });
-  const expenses = useQuery({ queryKey: ["expenses"], queryFn: expenseData });
+  const expenses = useQuery({ queryKey: ["expenses"], queryFn: () => cached("expenses", expenseData), enabled: dataEnabled, networkMode:"always" });
   useEffect(() => {
     let mounted = true;
     AsyncStorage.getItem("voiceledger.setup.complete")
@@ -314,12 +321,20 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
+    if (flow === "app" && (shopConfigured === false || (shop.error instanceof ApiError && shop.error.status === 404))) {
+      void AsyncStorage.removeItem("voiceledger.setup.complete").catch(() => {});
+      setFlow("setup");
+    }
+  }, [flow, shopConfigured, shop.error]);
+  useEffect(() => {
     if (flow !== "splash") return;
     const timer = setTimeout(() => setFlow("onboarding"), 1000);
     return () => clearTimeout(timer);
   }, [flow]);
+  const hydratedShopId = useRef<number | null>(null);
   useEffect(() => {
-    if (shop.data) {
+    if (shop.data && hydratedShopId.current !== shop.data.id) {
+      hydratedShopId.current = shop.data.id;
       setShopName(shop.data.name);
       setOwnerName(shop.data.owner_name || "");
       setShopType(shop.data.shop_type || "Grocery / Kirana");
@@ -807,9 +822,20 @@ export default function App() {
         shop_type: shopType,
         preferred_language: languageCodes[language],
       };
-      if (shop.error instanceof ApiError && shop.error.status === 404)
-        await post("/shops", payload);
-      else await patch("/shops/current", payload);
+      if (!shop.data) {
+        try {
+          await post("/shops", payload);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
+            await patch("/shops/current", payload);
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        await patch("/shops/current", payload);
+      }
+      hydratedShopId.current = null;
       void refresh();
       setFlow(next);
     } catch (e) {
@@ -864,9 +890,9 @@ export default function App() {
     <View style={s.topbar}>
       <View style={s.brand}>
         <View style={s.logo}>
-          <Sparkles size={18} color="white" />
+          <Sparkles size={16} color="white" />
         </View>
-        <Text style={s.brandName}>VoiceLedger</Text>
+        <Text numberOfLines={1} style={s.brandName}>VoiceLedger</Text>
       </View>
       <View style={s.topActions}>
         <View style={s.online}>
@@ -901,7 +927,7 @@ export default function App() {
       return (
         <>
           <View style={s.greeting}>
-            <View>
+            <View style={{ flex: 1, minWidth: 150 }}>
               <Text style={s.goodMorning}>Shop overview {dashboard.data?.shop?.is_demo ? "· Demo shop" : ""}</Text>
               <Text style={s.shopName}>
                 {dashboard.data?.shop_name || shopName}
@@ -917,7 +943,7 @@ export default function App() {
           </View>
           {dashboard.data && <View style={[s.notice,{marginTop:12}]}>
             <Text style={s.previewLine}>Cash collected {formatINR(dashboard.data.cash_collected_paise/100)} · UPI collected {formatINR(dashboard.data.upi_collected_paise/100)}</Text>
-            <Text style={s.previewLine}>Expenses {formatINR(dashboard.data.today_expenses)} · {dashboard.data.low_stock_count} stock alerts</Text>
+            <Text style={s.previewLine}>Expenses {formatINR(dashboard.data.today_expenses)} · {dashboard.data.low_stock_count} stock alert{dashboard.data.low_stock_count === 1 ? "" : "s"}</Text>
           </View>}
           <View style={s.grid}>
             <Metric
@@ -987,7 +1013,7 @@ export default function App() {
           </View>
           <View style={s.sectionHeader}>
             <Text style={s.sectionTitle}>Recent activity</Text>
-            <Pressable onPress={() => router.push("/transactions")}>
+            <Pressable accessibilityRole="button" style={s.linkBtn} onPress={() => router.push("/transactions")}>
               <Text style={s.link}>See all</Text>
             </Pressable>
           </View>
@@ -1002,7 +1028,7 @@ export default function App() {
                 const flow = transactionFlow(t);
                 const Icon = flow.icon;
                 return (
-                  <View key={t.id} style={s.row}>
+                  <Pressable key={t.id} accessibilityRole="button" onPress={() => router.push(`/transactions/${t.record_id}`)} style={s.row}>
                     <View style={[s.rowIcon, { backgroundColor: flow.tint }]}>
                       <Icon size={17} color={flow.color} />
                     </View>
@@ -1020,7 +1046,7 @@ export default function App() {
                       </Text>
                     </View>
                     <Text style={s.amount}>{formatINR(t.total)}</Text>
-                  </View>
+                  </Pressable>
                 );
               })
             )}
@@ -1112,6 +1138,7 @@ export default function App() {
             <Button
               title="Add purchase"
               secondary
+              compact
               onPress={() => openTxn("purchase")}
             />
             <Button
@@ -1263,7 +1290,10 @@ export default function App() {
                 <PreviewDetails preview={displayPreview(entry.preview)}/>
                 <Button title="Confirm queued transaction" onPress={()=>void outbox.sync(entry,true)}/>
               </>}
-              {["DRAFT","FAILED","CONFLICT","PENDING"].includes(entry.state) && <Button title="Retry sync" secondary onPress={()=>void outbox.sync(entry,entry.state==="PENDING")}/>}
+              {["DRAFT","FAILED","CONFLICT","PENDING"].includes(entry.state) && <View style={s.actionRow}>
+                <Button title="Retry sync" secondary compact onPress={()=>void outbox.sync(entry,entry.state==="PENDING")}/>
+                {["DRAFT","FAILED","CONFLICT"].includes(entry.state) && <Button title="Discard" secondary compact onPress={()=>void outbox.remove(entry.id)}/>}
+              </View>}
             </View>)}
           </View>
           <View
@@ -1278,12 +1308,12 @@ export default function App() {
           >
             <Text style={s.noticeTitle}>
               Low stock ·{" "}
-              {products.data?.filter((p: any) => p.stock <= p.low_stock_at)
+              {products.data?.filter((p: any) => p.is_active && p.stock <= p.low_stock_at)
                 .length || 0}{" "}
               items
             </Text>
             {(products.data || [])
-              .filter((p: any) => p.stock <= p.low_stock_at)
+              .filter((p: any) => p.is_active && p.stock <= p.low_stock_at)
               .map((p: any) => (
                 <View key={p.id} style={s.alertRow}>
                   <View style={{ flex: 1 }}>
@@ -1361,6 +1391,31 @@ export default function App() {
             if(Platform.OS==="web") window.location.assign(url);
             else void Linking.openURL(url).catch(fail);
           }}/>
+          <Button title="Export inventory (CSV)" secondary onPress={()=>{
+            const url=`${API_BASE}/export/inventory`;
+            if(Platform.OS==="web") window.location.assign(url);
+            else void Linking.openURL(url).catch(fail);
+          }}/>
+          {health.data?.demo_mode && (
+            <Button
+              title={busy ? "Resetting…" : "Reset demo data"}
+              secondary
+              disabled={busy}
+              onPress={()=>{
+                void (async()=>{
+                  setBusy(true);
+                  setError("");
+                  try {
+                    await post("/demo/reset",{});
+                    setDraft(null);
+                    setPreview(null);
+                    void refresh();
+                  } catch (e) { fail(e); }
+                  finally { setBusy(false); }
+                })();
+              }}
+            />
+          )}
           <View style={card()}>
             <View style={s.settingTitle}>
               <SettingsIcon size={18} color={purple} />
@@ -1425,14 +1480,14 @@ export default function App() {
                 : "AI key not configured · Manual entry and local typed commands remain available"}
             </Text>
             <Text style={s.rowSub}>
-              Microphone permission is requested only when you record.
+              VoiceLedger requests microphone permission only when you record.
             </Text>
           </View>
           <View style={[s.notice, { marginTop: 12 }]}>
             <Text style={s.noticeTitle}>Data & backup</Text>
             <Text style={s.rowSub}>
-              Demo data is stored in the local SQLite database. Docker keeps it
-              in a persistent volume.
+              VoiceLedger stores shop data in the local SQLite database. Docker
+              keeps it in a persistent volume.
             </Text>
             <Text style={s.rowSub}>
               VoiceLedger · Version 1.0.0 · Currency INR
@@ -1450,7 +1505,7 @@ export default function App() {
           <ReportSummary/>
           <View style={s.sectionHeader}>
             <Text style={s.sectionTitle}>Transactions</Text>
-            <Pressable accessibilityRole="button" onPress={()=>router.push("/transactions")}><Text style={s.link}>Open history</Text></Pressable>
+            <Pressable accessibilityRole="button" style={s.linkBtn} onPress={()=>router.push("/transactions")}><Text style={s.link}>Open history</Text></Pressable>
           </View>
           <View style={card()}>
             {(txns.data || []).length === 0 ? (
@@ -1634,7 +1689,7 @@ export default function App() {
         <Text style={s.kicker}>STEP 1 OF 3</Text>
         <Text style={s.h1}>Set up your shop</Text>
         <Text style={s.sub}>
-          Your business details stay in this local demo database.
+          Your business details stay in this local database.
         </Text>
         {!!error && <Text accessibilityRole="alert" style={s.errorText}>{error}</Text>}
         <View style={{ height: 20 }} />
@@ -1781,9 +1836,15 @@ export default function App() {
             </Text>
           </Pressable>
         ) : null}
+        {/* The Voice tab and the sheets show their own errors. */}
+        {!!error && tab !== "Voice" && !modal ? (
+          <View style={s.error}>
+            <Text accessibilityRole="alert" style={s.errorText}>{error}</Text>
+          </View>
+        ) : null}
         {content()}
         <Text style={s.footer}>
-          Demo shop · Data stays in this local installation
+          {dashboard.data?.shop?.is_demo ? "Demo shop · " : ""}Data stays in this local installation
         </Text>
       </ScrollView>
       <View
@@ -2259,7 +2320,7 @@ export default function App() {
                 ? `Listening · ${Math.round(recorderState.durationMillis / 1000)}s`
                 : busy
                   ? "Getting the microphone ready…"
-                  : "Microphone access is requested only when recording starts."}
+                  : "VoiceLedger requests microphone access only when recording starts."}
             </Text>
             <RecordingWave recording={recorderState.isRecording}/>
             <Button
@@ -2341,30 +2402,30 @@ const s = StyleSheet.create({
     backgroundColor: "white",
     borderBottomWidth: 1,
     borderColor: "#ECEEF3",
-    paddingHorizontal: 18,
+    paddingHorizontal: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-  brand: { flexDirection: "row", alignItems: "center", gap: 9 },
+  brand: { flexDirection: "row", alignItems: "center", gap: 7, flexShrink: 1, minWidth: 0 },
   logo: {
-    width: 31,
-    height: 31,
-    borderRadius: 11,
+    width: 28,
+    height: 28,
+    borderRadius: 10,
     backgroundColor: purple,
     alignItems: "center",
     justifyContent: "center",
   },
-  brandName: { fontSize: 18, fontWeight: "800", color: "#171226" },
-  topActions: { flexDirection: "row", alignItems: "center", gap: 14 },
-  online: { flexDirection: "row", alignItems: "center", gap: 5 },
+  brandName: { fontSize: 16, fontWeight: "800", color: "#171226", flexShrink: 1 },
+  topActions: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 },
+  online: { flexDirection: "row", alignItems: "center", gap: 4, marginRight: 2 },
   dot: { width: 7, height: 7, backgroundColor: "#16A34A", borderRadius: 5 },
   onlineText: { fontSize: 12, color: "#596174" },
-  bell: { padding: 8, position: "relative" },
+  bell: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", position: "relative" },
   badge: {
     position: "absolute",
-    right: 6,
-    top: 6,
+    right: 9,
+    top: 9,
     width: 6,
     height: 6,
     borderRadius: 4,
@@ -2373,20 +2434,22 @@ const s = StyleSheet.create({
   body: {
     paddingHorizontal: 18,
     paddingTop: 18,
-    paddingBottom: 25,
+    paddingBottom: 28,
     maxWidth: 720,
     width: "100%",
     alignSelf: "center",
   },
   greeting: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "flex-end",
+    gap: 6,
     marginBottom: 18,
   },
   goodMorning: { color: "#71788A", fontSize: 13 },
   shopName: { fontSize: 20, fontWeight: "800", color: "#171226", marginTop: 3 },
-  date: { fontSize: 11, color: "#7C8393" },
+  date: { fontSize: 12, color: "#7C8393" },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   metric: {
     flexBasis: "48%",
@@ -2421,7 +2484,7 @@ const s = StyleSheet.create({
     justifyContent: "center",
   },
   voiceTitle: { fontWeight: "800", fontSize: 14, color: "#20133E" },
-  voiceSub: { fontSize: 11, color: "#625778", marginTop: 3 },
+  voiceSub: { fontSize: 12, color: "#625778", marginTop: 3 },
   sectionHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -2435,7 +2498,8 @@ const s = StyleSheet.create({
     color: "#202334",
     marginBottom: 9,
   },
-  link: { color: purple, fontWeight: "700", fontSize: 12 },
+  linkBtn: { minHeight: 44, minWidth: 44, justifyContent: "center", alignItems: "flex-end" },
+  link: { color: purple, fontWeight: "700", fontSize: 13 },
   quickGrid: { flexDirection: "row", flexWrap: "wrap", gap: 9 },
   quick: {
     backgroundColor: "white",
@@ -2456,7 +2520,7 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  quickLabel: { fontSize: 11, color: "#3E4350", fontWeight: "600" },
+  quickLabel: { fontSize: 12, color: "#3E4350", fontWeight: "600" },
   card: {
     backgroundColor: "white",
     borderRadius: 17,
@@ -2480,18 +2544,18 @@ const s = StyleSheet.create({
     justifyContent: "center",
   },
   rowTitle: { fontSize: 13, fontWeight: "700", color: "#252938" },
-  rowSub: { fontSize: 11, color: "#7B8290", marginTop: 3 },
+  rowSub: { fontSize: 12, color: "#7B8290", marginTop: 3 },
   amount: { fontSize: 13, fontWeight: "800", color: "#202334" },
   stock: { fontWeight: "800", fontSize: 13 },
   footer: {
     textAlign: "center",
-    fontSize: 10,
+    fontSize: 12,
     color: "#A0A5B0",
     marginTop: 23,
     marginBottom: 10,
   },
   bottom: {
-    height: 66,
+    height: 70,
     backgroundColor: "white",
     borderTopWidth: 1,
     borderColor: "#ECEEF3",
@@ -2499,8 +2563,8 @@ const s = StyleSheet.create({
     justifyContent: "space-around",
     alignItems: "center",
   },
-  tab: { alignItems: "center", gap: 4, minWidth: 40 },
-  tabText: { fontSize: 8, color: "#858C9A" },
+  tab: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2, minWidth: 44, minHeight: 48 },
+  tabText: { fontSize: 12, color: "#858C9A" },
   heading: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -2510,9 +2574,9 @@ const s = StyleSheet.create({
   h1: { fontSize: 20, fontWeight: "800", color: "#171226" },
   sub: { fontSize: 12, color: "#72798A", marginTop: 4 },
   roundAdd: {
-    height: 39,
-    width: 39,
-    borderRadius: 20,
+    height: 44,
+    width: 44,
+    borderRadius: 22,
     backgroundColor: purple,
     alignItems: "center",
     justifyContent: "center",
@@ -2532,12 +2596,16 @@ const s = StyleSheet.create({
   searchInput: { flex: 1, outlineStyle: "none" as any, fontSize: 13 },
   actionRow: { flexDirection: "row", gap: 10, marginTop: 15 },
   miniButton: {
+    minHeight: 44,
+    minWidth: 44,
+    alignItems: "center",
+    justifyContent: "center",
     backgroundColor: "#F1EAFE",
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
   },
-  miniButtonText: { fontSize: 10, color: purple, fontWeight: "800" },
+  miniButtonText: { fontSize: 12, color: purple, fontWeight: "800" },
   button: {
     minHeight: 47,
     backgroundColor: purple,
@@ -2594,16 +2662,18 @@ const s = StyleSheet.create({
     flexGrow:1,
   },
   selected: { borderColor: purple, backgroundColor: "#F6F2FF" },
-  pills: { flexDirection: "row", flexWrap:"wrap",gap: 7 },
+  pills: { flexDirection: "row", flexWrap:"wrap", gap: 8, marginBottom: 12 },
   pill: {
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    borderRadius: 20,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: "#E3E5EB",
   },
   pillActive: { backgroundColor: "#F1EAFE", borderColor: purple },
-  pillText: { fontSize: 10, fontWeight: "700", color: "#626B7A" },
+  pillText: { fontSize: 12, fontWeight: "700", color: "#626B7A" },
   scrim: {
     flex: 1,
     backgroundColor: "rgba(17,24,39,.4)",
@@ -2739,7 +2809,7 @@ const s = StyleSheet.create({
     width: "100%",
     alignSelf: "center",
   },
-  skip: { alignSelf: "flex-end", padding: 10 },
+  skip: { alignSelf: "flex-end", minWidth: 48, minHeight: 44, justifyContent: "center", alignItems: "center", paddingHorizontal: 12 },
   onboardArt: {
     flex: 1,
     alignItems: "center",

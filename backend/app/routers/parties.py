@@ -138,7 +138,7 @@ def _detail(db: Session, kind: str, party_id: int):
 
 def _statement_text(data: dict) -> str:
     lines = [
-        f"VoiceLedger statement — {data['name']}",
+        f"VoiceLedger statement: {data['name']}",
         f"Outstanding balance: {money(data['balance_paise'])}",
         "",
     ]
@@ -169,7 +169,10 @@ def _update(db: Session, kind: str, party_id: int, payload: PartyUpdate):
             raise HTTPException(status_code=409, detail={"code": "PARTY_EXISTS", "message": "Another account uses that name."})
         party.name = data.pop("name").strip()
     for key, value in data.items():
-        if value is not None:
+        if key in ("phone", "address", "notes"):
+            cleaned = value.strip() if isinstance(value, str) else value
+            setattr(party, key, cleaned or None)
+        elif value is not None:
             setattr(party, key, value)
     audit(db, shop.id, f"{kind.upper()}_UPDATED", kind, party.id, {"fields": list(payload.model_fields_set)})
     db.commit()

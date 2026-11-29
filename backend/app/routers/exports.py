@@ -10,17 +10,26 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Customer, LedgerEntry, Product, Transaction
-from ..services.common import customer_balance, get_shop, transaction_dict
+from ..models import Customer, LedgerEntry, Product, Supplier, Transaction
+from ..services.common import customer_balance, get_shop, supplier_balance, transaction_dict
 
 router = APIRouter(prefix="/export", tags=["export"])
+
+
+def _csv_cell(value: object) -> object:
+    """Neutralize spreadsheet formula triggers in exported string cells."""
+    if not isinstance(value, str):
+        return value
+    if value.startswith(("=", "+", "-", "@", "\t", "\r")) or value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
 
 
 def _csv_response(rows: list[list], headers: list[str], filename: str) -> Response:
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(headers)
-    writer.writerows(rows)
+    writer.writerows([[_csv_cell(cell) for cell in row] for row in rows])
     return Response(
         content=buffer.getvalue(),
         media_type="text/csv",
@@ -97,20 +106,21 @@ def export_inventory(format: str = Query(default="csv", pattern="^(csv|json)$"),
     )
 
 
-@router.get("/customer-ledger/{customer_id}")
-def export_customer_ledger(
-    customer_id: int,
-    format: str = Query(default="csv", pattern="^(csv|json)$"),
-    db: Session = Depends(get_db),
-):
+def _export_party_ledger(kind: str, party_id: int, format: str, db: Session):
     shop = get_shop(db)
-    customer = db.get(Customer, customer_id)
-    if customer is None or customer.shop_id != shop.id:
-        raise HTTPException(status_code=404, detail={"code": "PARTY_NOT_FOUND", "message": "Customer was not found."})
+    is_customer = kind == "customer"
+    model = Customer if is_customer else Supplier
+    party = db.get(model, party_id)
+    if party is None or party.shop_id != shop.id:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "PARTY_NOT_FOUND", "message": f"{kind.title()} was not found."},
+        )
+    column = LedgerEntry.customer_id if is_customer else LedgerEntry.supplier_id
     entries = list(
         db.scalars(
             select(LedgerEntry)
-            .where(LedgerEntry.customer_id == customer.id)
+            .where(column == party.id)
             .order_by(LedgerEntry.created_at, LedgerEntry.id)
         )
     )
@@ -129,13 +139,32 @@ def export_customer_ledger(
             }
         )
     if format == "json":
+        bal = customer_balance(db, party.id) if is_customer else supplier_balance(db, party.id)
         return {
-            "customer": {"id": customer.id, "name": customer.name},
-            "balance_inr": customer_balance(db, customer.id) / 100,
+            kind: {"id": party.id, "name": party.name},
+            "balance_inr": bal / 100,
             "entries": rows,
         }
     return _csv_response(
         [[row["date"], row["entry_type"], row["amount_inr"], row["change_inr"], row["balance_inr"], row["description"]] for row in rows],
         ["date", "entry_type", "amount_inr", "change_inr", "balance_inr", "description"],
-        f"voiceledger-customer-{customer.id}-ledger.csv",
+        f"voiceledger-{kind}-{party.id}-ledger.csv",
     )
+
+
+@router.get("/customer-ledger/{customer_id}")
+def export_customer_ledger(
+    customer_id: int,
+    format: str = Query(default="csv", pattern="^(csv|json)$"),
+    db: Session = Depends(get_db),
+):
+    return _export_party_ledger("customer", customer_id, format, db)
+
+
+@router.get("/supplier-ledger/{supplier_id}")
+def export_supplier_ledger(
+    supplier_id: int,
+    format: str = Query(default="csv", pattern="^(csv|json)$"),
+    db: Session = Depends(get_db),
+):
+    return _export_party_ledger("supplier", supplier_id, format, db)

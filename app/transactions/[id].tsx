@@ -41,7 +41,7 @@ export default function TransactionDetail() {
         <Text style={styles.subtitle}>Ledger and stock effects</Text>
         {transaction.items.map((item:any)=><Text key={`i${item.id}`} style={styles.text}>{item.product_name} · {item.quantity} {item.unit} × {formatINR(item.unit_price_paise/100)}</Text>)}
         {transaction.payments.map((item:any)=><Text key={`p${item.id}`} style={styles.text}>{item.method.toUpperCase()} · {formatINR(item.amount_paise/100)} · {item.payment_status}</Text>)}
-        {transaction.movements.map((item:any)=><Text key={`m${item.id}`} style={styles.text}>Product #{item.product_id}: {item.stock_before} → {item.stock_after}</Text>)}
+        {transaction.movements.map((item:any)=><Text key={`m${item.id}`} style={styles.text}>{item.product_name || `Product #${item.product_id}`}: {item.stock_before} → {item.stock_after}</Text>)}
         {transaction.ledger_entries.map((item:any)=><Text key={`l${item.id}`} style={styles.text}>{titleCase(item.entry_type)} · {formatINR(item.balance_change_paise/100)}</Text>)}
       </Card>
       {transaction.original_transaction && <Action label="View original transaction" onPress={()=>route.push(`/transactions/${transaction.original_transaction.id}`)}/>}

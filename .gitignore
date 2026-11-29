@@ -8,6 +8,8 @@ __pycache__/
 *.py[cod]
 backend/.pytest_cache/
 backend/*.db
+backend/*.db-shm
+backend/*.db-wal
 backend/test_voiceledger*.db
 .env
 .env.*

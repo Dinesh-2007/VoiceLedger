@@ -209,6 +209,7 @@ def transaction_dict(db: Session, txn: Transaction, detailed: bool = True) -> di
             {
                 "id": m.id,
                 "product_id": m.product_id,
+                "product_name": m.product.name if m.product else f"Product #{m.product_id}",
                 "movement_type": m.movement_type,
                 "quantity_change": float(m.quantity_change),
                 "stock_before": float(m.stock_before),
