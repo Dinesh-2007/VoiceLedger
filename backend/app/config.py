@@ -73,4 +73,4 @@ def is_ai_configured() -> bool:
 
 
 def is_transcription_configured() -> bool:
-    return True
+    return bool(groq_api_key()) and stt_provider() == "groq"

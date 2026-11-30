@@ -23,6 +23,7 @@
     "expo-audio": "~1.1.1",
     "expo-crypto": "~15.0.9",
     "expo-file-system": "~19.0.24",
+    "expo-linking": "~8.0.12",
     "expo-router": "~6.0.0",
     "expo-speech": "~14.0.0",
     "expo-sqlite": "~16.0.10",
