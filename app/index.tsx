@@ -80,6 +80,9 @@ import {
   isSleepCommand,
   parseScreenCommand,
   parseVoiceConfirmation,
+  customerClarificationAnswer,
+  shouldAutoCommitVoiceDraft,
+  shouldAutoAddNamedCustomer,
   parseWakeWord,
 } from "../lib/wakeWord";
 import { File } from "expo-file-system";
@@ -235,6 +238,7 @@ export default function App() {
   const wakeLoopRunningRef = useRef(false);
   const latestMeteringRef = useRef<number | undefined>(undefined);
   const latestDraftRef = useRef<any>(null);
+  const commitInFlightRef = useRef<string | null>(null);
   const busyRef = useRef(false);
   const modalRef = useRef("");
   const insets = useSafeAreaInsets();
@@ -694,14 +698,16 @@ export default function App() {
     setError("");
     setModal("adjust");
   };
-  const saveConfirmed = async (p: any, replace: (value: any) => void) => {
-    if (!p || busy) return;
+  const saveConfirmed = async (p: any, replace: (value: any) => void, auto = false): Promise<boolean> => {
+    if (!p || (!auto && busy) || commitInFlightRef.current) return false;
+    commitInFlightRef.current = p.draft_id;
     setBusy(true);
     setError("");
     try {
       const saved = await commitTransaction(p);
       setSuccessTxn({...displayTransaction(saved.transaction), stockChanges:p.stock_changes, accountChanges:p.account_changes});
-      setModal(wakeActiveRef.current ? "" : "success");
+      setModal(auto || wakeActiveRef.current ? "" : "success");
+      latestDraftRef.current = null;
       setDraft(null);
       replace(null);
       void refresh();
@@ -709,13 +715,18 @@ export default function App() {
         ...p.stock_changes.map((row:any)=>`${row.product_name} stock is now ${row.after} ${row.unit}.`),
         ...p.account_changes.map((row:any)=>`${row.name} has ${row.after_paise/100} rupees outstanding.`),
       ];
-      speak(`Transaction recorded. ${p.total} rupees. ${updates.slice(0,3).join(" ")}`);
+      const reply = `Transaction recorded. ${p.total} rupees. ${updates.slice(0,3).join(" ")}`;
+      if (auto) setVoiceLog((prev) => [...prev.slice(-11), { role: "assistant", text: reply }]);
+      speak(reply);
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.detail.preview) {
         replace(displayPreview(e.detail.preview));
       }
       fail(e);
+      return false;
     } finally {
+      commitInFlightRef.current = null;
       setBusy(false);
     }
   };
@@ -911,6 +922,34 @@ export default function App() {
       setBusy(false);
     }
   };
+  const handlePendingVoice = async (text: string): Promise<boolean> => {
+    const pending = latestDraftRef.current;
+    if (pending?.status === "draft" || pending?.status === "reversal_draft") {
+      const wake = parseWakeWord(text);
+      if (parseVoiceConfirmation(wake.matched ? wake.remainder : text) !== "confirm") return false;
+      if (pending.status === "draft") {
+        await saveConfirmed(displayPreview(pending.preview), setPreview);
+      } else {
+        await confirmReversal(pending.reversal_preview);
+      }
+      conversationUntilRef.current = Date.now() + 12_000;
+      return true;
+    }
+    if (pending?.status !== "clarification") return false;
+    const answer = customerClarificationAnswer(text, pending);
+    if (parseVoiceConfirmation(answer) === "confirm") {
+      speak("Please say the missing detail, or say cancel.");
+      return true;
+    }
+    await receiveIntent(
+      await post("/voice/clarify", {
+        intent: pending.intent,
+        answer,
+        field: pending.missing_fields[0],
+      }),
+    );
+    return true;
+  };
   const stopAndTranscribe = async () => {
     if (transcribeGuard.current) return;
     transcribeGuard.current = true;
@@ -942,27 +981,7 @@ export default function App() {
       setLiveTranscript(text);
       if (!text.trim()) throw new Error("I did not catch that. Please say it again.");
       if (handleVoiceControl(text)) return;
-      if (draft?.status === "draft" || draft?.status === "reversal_draft") {
-        const decision = parseVoiceConfirmation(text);
-        if (decision === "confirm") {
-          if (draft.status === "draft") {
-            await saveConfirmed(displayPreview(draft.preview), setPreview);
-          } else {
-            await confirmReversal(draft.reversal_preview);
-          }
-          return;
-        }
-      }
-      if (draft?.status === "clarification") {
-        const wake = parseWakeWord(text);
-        setWakeStatus(`Heard: "${text}"`);
-        receiveIntent(
-          await post("/voice/clarify", {
-            intent: draft.intent,
-            answer: wake.matched && wake.remainder ? wake.remainder : text.trim(),
-            field: draft.missing_fields[0],
-          }),
-        );
+      if (await handlePendingVoice(text)) {
         setWakeStatus(wakeActiveRef.current ? 'Listening for "Hey VoiceLedger"…' : "");
         return;
       }
@@ -1140,35 +1159,10 @@ export default function App() {
             setWakeStatus('Listening for "Hey VoiceLedger"…');
             continue;
           }
-          const activeDraft = latestDraftRef.current;
-          if (
-            activeDraft?.status === "draft" ||
-            activeDraft?.status === "reversal_draft"
-          ) {
-            const decision = parseVoiceConfirmation(trimmed);
-            if (decision === "confirm") {
-              wakeArmedRef.current = false;
-              setWakeArmed(false);
-              if (activeDraft.status === "draft") {
-                await saveConfirmed(displayPreview(activeDraft.preview), setPreview);
-              } else {
-                await confirmReversal(activeDraft.reversal_preview);
-              }
-              conversationUntilRef.current = Date.now() + 12_000;
-              setWakeStatus('Listening for "Hey VoiceLedger"…');
-              continue;
-            }
-          }
-
-          if (activeDraft?.status === "clarification") {
-            const wake = parseWakeWord(trimmed);
-            setWakeStatus(`Heard: "${trimmed}"`);
-            const res = await post("/voice/clarify", {
-              intent: activeDraft.intent,
-              answer: wake.matched && wake.remainder ? wake.remainder : trimmed,
-              field: activeDraft.missing_fields[0],
-            });
-            receiveIntent(res);
+          if (await handlePendingVoice(trimmed)) {
+            wakeArmedRef.current = false;
+            setWakeArmed(false);
+            setWakeStatus('Listening for "Hey VoiceLedger"…');
             continue;
           }
 
@@ -1387,15 +1381,36 @@ export default function App() {
       setBusy(false);
     }
   };
-  const receiveIntent = (r: any) => {
+  const receiveIntent = async (r: any, allowAutoAdd = true) => {
     latestDraftRef.current = r;
+    if (allowAutoAdd && shouldAutoAddNamedCustomer(r)) {
+      try {
+        const clarified = await post("/voice/clarify", {
+          intent: r.intent,
+          answer: `Add customer ${r.new_customer_name.trim()}`,
+          field: r.missing_fields[0],
+        });
+        await receiveIntent(clarified, false);
+      } catch (e) {
+        setDraft(r);
+        fail(e);
+      }
+      return;
+    }
+    if (shouldAutoCommitVoiceDraft(r)) {
+      if (r.transcript) {
+        setLiveTranscript(r.transcript);
+        setVoiceLog((prev) => [...prev.slice(-11), { role: "user", text: r.transcript }]);
+      }
+      // Keep the draft only if the commit failed so it can be retried.
+      if (!await saveConfirmed(displayPreview(r.preview), setPreview, true)) setDraft(r);
+      return;
+    }
     setDraft(r);
     if (r.customer_added || r.answer?.kind === "CREATE_CUSTOMER") void refresh();
     let reply = "";
     if (r.spoken_reply) {
       reply = r.spoken_reply;
-    } else if (r.status === "draft") {
-      reply = `${r.preview.label}. ${r.preview.total_paise / 100} rupees. Say confirm or cancel.`;
     } else {
       reply =
         r.answer?.text ||
@@ -1437,10 +1452,11 @@ export default function App() {
     setAssistantState("thinking");
     setLiveTranscript(text);
     try {
+      if (await handlePendingVoice(text)) return;
       const result = await post("/voice/interpret", {
         text: text.trim(),
       });
-      receiveIntent(result);
+      await receiveIntent(result);
       return result;
     } catch (e) {
       setAssistantState("error");
@@ -1491,13 +1507,7 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      receiveIntent(
-        await post("/voice/clarify", {
-          intent: draft.intent,
-          answer: answer.trim(),
-          field: draft.missing_fields[0],
-        }),
-      );
+      await handlePendingVoice(answer);
       setClarification("");
     } catch (e) {
       fail(e);
@@ -2346,7 +2356,9 @@ export default function App() {
       draft?.status === "draft" || draft?.status === "reversal_draft"
         ? 'Say "Confirm" to save or "Cancel" to discard'
         : draft?.status === "clarification"
-          ? 'Say the missing detail, "Repeat that", or "Cancel"'
+          ? draft.new_customer_name
+            ? `Say "Yes" to add ${draft.new_customer_name}, or "Cancel". Confirm the sale separately.`
+            : 'Say the missing detail, "Repeat that", or "Cancel"'
         : wakeMode
           ? 'Say "Hey VoiceLedger" then your command · Say "Go sleep" to stop'
           : 'Try "Sold 2 kg sugar to Ramesh on credit" or "Open reports"';
@@ -2540,7 +2552,9 @@ export default function App() {
                   ? 'Confirm reversal ("Confirm" / "Cancel")'
                   : draft.status === "answer"
                     ? "Shop answer"
-                    : "Speak your answer"}
+                    : draft.new_customer_name
+                      ? `Say "Yes" to add ${draft.new_customer_name}, or "Cancel"`
+                      : "Speak your answer"}
             </Text>
             {!!draft.transcript && (
               <Text style={[s.rowSub, { fontStyle: "italic" }]}>“{draft.transcript}”</Text>

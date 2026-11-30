@@ -67,6 +67,8 @@ def test_new_customer_can_be_added_mid_sale_without_charging_a_similar_customer(
     result = interpret(client, "Sold 2 kg sugar to Ramesh Kumar on credit")
     assert result["status"] == "clarification"
     assert result["new_customer_name"] == "Ramesh Kumar"
+    assert "Say “Yes” to add Ramesh Kumar" in result["clarification_question"]
+    assert "separate confirmation" not in result["clarification_question"]
     assert "Ramesh Kumar" not in customer_names()
     result = clarify(result, "Ramesh Kumar")
     assert result["status"] == "clarification"

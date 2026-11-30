@@ -984,9 +984,16 @@ def resolve_intent(db: Session, shop: Shop, intent: dict[str, Any]) -> dict[str,
         elif first == "customer":
             name = (intent.get("customer_name") or "").strip()
             if kind == "CREATE_SALE" and is_customer_name(name):
-                question = f"I couldn’t find {name} in Khata. If they’re new, say “Add customer {name}”, or give an existing customer’s name."
+                question = (
+                    f"I couldn’t find {name} in Khata. "
+                    f"Say “Yes” to add {name}, “Cancel” to stop, "
+                    "or say an existing customer’s name."
+                )
                 if language == "ta":
-                    question = f"கணக்கில் {name} இல்லை. புதிய வாடிக்கையாளர் என்றால், “வாடிக்கையாளர் {name} சேர்க்கவும்” என்று சொல்லுங்கள்."
+                    question = (
+                        f"கணக்கில் {name} இல்லை. சேர்க்க “சரி” என்று சொல்லுங்கள், "
+                        "நிறுத்த “வேண்டாம்” என்று சொல்லுங்கள்."
+                    )
                 return {**_clarification(question, missing, intent), "new_customer_name": name}
             question = "Which customer did you mean? For a new sale customer, say “Add customer” followed by their name."
         elif first == "customer-choice":
@@ -1254,7 +1261,7 @@ def clarify(db: Session, shop: Shop, intent: dict[str, Any], answer: str, field:
     if added_customer:
         result["customer_added"] = added_customer
         if result["status"] == "draft":
-            result["spoken_reply"] = f"{added_customer} is now in Khata. The sale is not saved yet. Say confirm or cancel."
+            result["spoken_reply"] = f"{added_customer} is now in Khata. The sale is ready to record."
             if result["language"] == "ta":
-                result["spoken_reply"] = f"{added_customer} கணக்கில் சேர்க்கப்பட்டார். விற்பனை இன்னும் சேமிக்கப்படவில்லை. சரி அல்லது வேண்டாம் என்று சொல்லுங்கள்."
+                result["spoken_reply"] = f"{added_customer} கணக்கில் சேர்க்கப்பட்டார். விற்பனையைப் பதிவு செய்யலாம்."
     return result

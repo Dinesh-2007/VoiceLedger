@@ -222,6 +222,60 @@ export function parseVoiceConfirmation(
   return null;
 }
 
+const ADD_CUSTOMER_WORDS = new Set([
+  "add", "add customer", "add them", "add him", "add her",
+  "add to khata", "yes add", "yes add customer",
+  "சேர்க்கவும்", "சேர்", "जोड़ो", "जोड़ दो", "చేర్చు",
+]);
+
+/** Only an explicit yes/add to a named new-customer prompt may add that customer.
+ * This never confirms the sale itself; the server returns a separate draft.
+ */
+export function customerClarificationAnswer(
+  transcript: string,
+  pending: { status?: string; new_customer_name?: string; missing_fields?: string[]; intent?: { intent?: string } },
+): string {
+  const wake = parseWakeWord(transcript);
+  const answer = wake.matched && wake.remainder ? wake.remainder : transcript.trim();
+  const name = pending.new_customer_name?.trim();
+  if (
+    pending.status !== "clarification" ||
+    pending.intent?.intent !== "CREATE_SALE" ||
+    pending.missing_fields?.[0] !== "customer" ||
+    !name
+  ) return answer;
+  const phrase = normalizeSpeech(answer);
+  const expectedName = normalizeSpeech(name);
+  if (
+    parseVoiceConfirmation(answer) === "confirm" ||
+    ADD_CUSTOMER_WORDS.has(phrase) ||
+    phrase === `yes add ${expectedName}` ||
+    phrase === `yes add customer ${expectedName}` ||
+    phrase === `add ${expectedName}`
+  )
+    return `Add customer ${name}`;
+  return answer;
+}
+
+/** Only complete transaction drafts are eligible; reversals still require review. */
+export function shouldAutoCommitVoiceDraft(
+  result: { status?: string; preview?: { draft_id?: string; preview_hash?: string } },
+): boolean {
+  return result.status === "draft" &&
+    !!result.preview?.draft_id &&
+    !!result.preview?.preview_hash;
+}
+
+/** The server only proposes this name after ruling out matching customers. */
+export function shouldAutoAddNamedCustomer(
+  result: { status?: string; new_customer_name?: string; missing_fields?: string[]; intent?: { intent?: string } },
+): boolean {
+  return result.status === "clarification" &&
+    result.intent?.intent === "CREATE_SALE" &&
+    result.missing_fields?.[0] === "customer" &&
+    !!result.new_customer_name?.trim();
+}
+
 const REPEAT_PHRASES = new Set([
   "repeat", "repeat that", "say that again", "repeat last reply",
   "marubadi sollu", "marubadiyum sollu", "மறுபடியும் சொல்லு", "மீண்டும் சொல்லுங்கள்",
